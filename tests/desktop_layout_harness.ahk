@@ -791,7 +791,9 @@ DesktopTestCaptureNavigation() {
                 [btnSTO, "Right", btnCapPick],
                 [btnCapPick, "Up", shot["prompts"]],
                 [btnST, "Right", btnTS], [btnTS, "Right", btnSTO],
-                [btnSTO, "Left", btnTS], [btnTS, "Left", btnST]] {
+                [btnSTO, "Left", btnTS], [btnTS, "Left", btnST],
+                [btnST, "Down", shot["translateSelectedArea"]],
+                [shot["translateSelectedArea"], "Up", btnST]] {
                 CPCanvasScrollTo(0, 0)
                 CPSetFocusHwnd(navCase[1].Hwnd)
                 if mode = "dpad"
@@ -809,6 +811,13 @@ DesktopTestCaptureNavigation() {
         DesktopAssert(DllCall("user32\GetNextDlgTabItem", "ptr", ui.Hwnd,
             "ptr", shot["prompts"].Hwnd, "int", 0, "ptr") = btnCapPick.Hwnd,
             "Tab order from Manage to Change capture remains unchanged")
+        DesktopAssert(DllCall("user32\GetNextDlgTabItem", "ptr", ui.Hwnd,
+            "ptr", btnSTO.Hwnd, "int", 0, "ptr") = shot["translateSelectedArea"].Hwnd,
+            "Tab order includes the temporary capture action after normal captures")
+        shot["translateSelectedArea"].GetPos(&tempX, &tempY, &tempW, &tempH)
+        shot["temporaryHelp"].GetPos(&tempHelpX,, &tempHelpW)
+        DesktopAssert(tempW >= 200 && tempH >= 34 && tempHelpX >= tempX + tempW && tempHelpW > 100,
+            "Temporary capture button and help have separate readable space")
         for state in ["disabled", "hidden"] {
             if state = "disabled"
                 btnCapPick.Enabled := false
@@ -836,6 +845,7 @@ DesktopTestCaptureNavigation() {
     CPDesktopNavigate(1)
     ui.Show("NA x-9000 y-9000 w1400 h820")
     CPDesktopLayout(ui, 0, 1400, 820)
+    TestCapture("temporary-capture-desktop.png", 1400, 820)
 }
 
 DesktopTestControllerPageScrollNavigation() {

@@ -2,6 +2,14 @@
 
 All notable changes to JRPG Translator are documented here.
 
+## 1.2.0 - 2026-12-04
+
+### One-time region translation
+
+- Added **Translate selected area…**: select a temporary region, then confirm to capture and translate it immediately. The normal region or window capture target stays unchanged.
+- Added desktop and Big Box buttons plus configurable keyboard and direct controller actions, initially unassigned. JoyToKey can invoke the keyboard shortcut.
+- Temporary captures use the normal translation settings and do not consume queued captures. Cancel, repeated input, busy requests, and capture failures leave the normal capture target intact.
+
 ## 1.1.0 - 2026-11-01
 
 ### Quick and Detailed explanations

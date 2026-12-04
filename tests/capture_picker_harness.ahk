@@ -2,6 +2,10 @@
 #SingleInstance Off
 #Warn All, StdOut
 ; @RUNTIME_GLOBALS@
+global fixtureCapturePaths := Map()
+global __TranslationPid := 0, ShotBuf := ["queued-before.png"], fixtureSent := [], fixtureCaptures := []
+global fixtureCaptureFailure := false, fixtureCaptureThrow := false, fixtureTranslationThrow := false
+global fixtureTemporaryCapture := false, captureDir := A_ScriptDir "\captures"
 global ControlIni := A_ScriptDir "\fixture.ini"
 global __CapPickFlagPath := A_ScriptDir "\controller_adjust.active"
 global __HidSelf := false, __HidOther := false, __EXPLAIN_MODE := false
@@ -143,6 +147,74 @@ try {
         Check(!CPBigBoxCaptureWatch["active"] && InStr(fixtureCaptureNotice, expectedNotice)
             , "Big Box receives " fixtureStatus " result without waiting for timeout")
     }
+    ; A one-time selection must leave both configured modes, source identity
+    ; and the multi-capture queue intact. Follow it with a normal capture.
+    for mode in ["region", "window"] {
+        IniWrite(mode, ControlIni, "capture", "mode")
+        IniWrite("-29980,-29970,100,80", ControlIni, "capture", "rect")
+        IniWrite("Unrelated fixture window", ControlIni, "capture", "winTitle")
+        IniWrite("fixture.exe", ControlIni, "capture", "winExe")
+        IniWrite("FixtureClass", ControlIni, "capture", "winClass")
+        targetBefore := FixtureCaptureTarget()
+        memoryBefore := Cap_Mode "|" Cap_RectStr "|" Cap_WinTit
+        Loop 3 {
+            fixtureTemporaryCapture := true
+            StartPickTranslateRegion()
+            TrackHandles()
+            Check(__CapPickState["translateOnce"], "temporary mode active")
+            Check(InStr(__CapPickState["hudText"].Text, "translates once"), "HUD explains one-time confirmation")
+            canvas := __Sel_Gui.Hwnd
+            StartPickTranslateRegion()
+            Check(canvas = __Sel_Gui.Hwnd, "repeated temporary action retains picker")
+            if A_Index = 1 {
+                MouseMessage(0x0201, canvas, 250, 190)
+                MouseMessage(0x0202, canvas, 50, 40)
+            } else {
+                __CapPickState["acceptAfter"] := 0
+                CapPickApplyRegionRect(-29950, -29960, 200, 150)
+                CapPickConfirm()
+            }
+            AssertClean()
+            Check(fixtureSent.Length = 1, "only one image sent to model")
+            Check(fixtureCaptures[-1] = "-29950,-29960,200,150", "captures selected coordinates")
+            Check(FixtureCaptureTarget() = targetBefore, "all saved target fields unchanged")
+            Check(Cap_Mode "|" Cap_RectStr "|" Cap_WinTit = memoryBefore, "cached normal target unchanged")
+            Check(ShotBuf.Length = 1 && ShotBuf[1] = "queued-before.png", "queued captures untouched")
+            Check(IniRead(ControlIni, "capture", "pickStatus") = "captured", "completion is published after capture")
+        }
+        fixtureTemporaryCapture := false
+        Check(CaptureOnceToFile(&normalFile, &normalFailure), "normal capture works immediately afterwards")
+        if mode = "region"
+            Check(fixtureCaptures[-1] = "-29980,-29970,100,80", "next normal capture uses saved rectangle")
+        else
+            Check(fixtureCaptures[-1] = "window", "next normal capture uses saved window")
+        Check(normalFile != fixtureSent[1], "normal and temporary capture filenames cannot collide")
+    }
+    targetBefore := FixtureCaptureTarget()
+    sentBefore := fixtureSent[1]
+    StartPickTranslateRegion()
+    TrackHandles()
+    CapPickCancel()
+    AssertClean()
+    Check(fixtureSent[1] = sentBefore && FixtureCaptureTarget() = targetBefore, "cancel does not translate or change settings")
+    __TranslationPid := ProcessExist()
+    StartPickTranslateRegion()
+    Check(!__CapPickBusy && IniRead(ControlIni, "capture", "pickStatus") = "busy", "busy request never opens a selector")
+    __TranslationPid := 0
+    for failure in ["capture", "exception", "translation"] {
+        fixtureCaptureFailure := failure = "capture"
+        fixtureCaptureThrow := failure = "exception"
+        fixtureTranslationThrow := failure = "translation"
+        StartPickTranslateRegion()
+        TrackHandles()
+        __CapPickState["acceptAfter"] := 0
+        CapPickConfirm()
+        AssertClean()
+        Check(FixtureCaptureTarget() = targetBefore, failure " cannot modify target")
+    }
+    fixtureCaptureFailure := false, fixtureCaptureThrow := false, fixtureTranslationThrow := false
+    Check(fixtureCapturePaths.Count = 6, "every successful temporary capture has a unique path")
+
     Overlay.Hide()
     otherOverlay.Hide()
     StartPickRegion()
@@ -250,4 +322,57 @@ FixtureCleanup(*) {
     try CapPickEndSession()
     for guiObject in [Overlay, otherOverlay, foreignGui]
         try guiObject.Destroy()
+}
+
+
+FixtureCaptureTarget() {
+    global ControlIni
+    result := ""
+    for key in ["mode", "rect", "winTitle", "winExe", "winClass"]
+        result .= IniRead(ControlIni, "capture", key, "") "|"
+    return result
+}
+InitGDIPlus() {
+    global __GDI_Ready
+    __GDI_Ready := true
+}
+ResolvePath(p) => p
+ReadIniInt(p, s, k, d, lo, hi) => Max(lo, Min(hi, Integer(IniRead(p, s, k, d))))
+CaptureRectToBitmap(x, y, w, h) {
+    global fixtureTemporaryCapture, fixtureCaptureThrow, fixtureCaptureFailure, fixtureCaptures
+    global __Sel_Gui, __SelBand, __CapPickState, Overlay, otherOverlay
+    if fixtureTemporaryCapture {
+        Check(!IsObject(__Sel_Gui) && !IsObject(__SelBand) && !__CapPickState.Has("hud"), "selector removed before screenshot")
+        Check(!DllCall("IsWindowVisible", "ptr", Overlay.Hwnd) && !DllCall("IsWindowVisible", "ptr", otherOverlay.Hwnd), "overlays stay hidden until screenshot")
+    }
+    if fixtureCaptureThrow
+        throw Error("Synthetic screenshot failure")
+    if fixtureCaptureFailure
+        return 0
+    fixtureCaptures.Push(x "," y "," w "," h)
+    return DllCall("gdi32\CreateBitmap", "int", w, "int", h, "uint", 1, "uint", 32, "ptr", 0, "ptr")
+}
+CaptureWindowToBitmap(hwnd) {
+    global fixtureCaptures
+    fixtureCaptures.Push("window")
+    return DllCall("gdi32\CreateBitmap", "int", 50, "int", 50, "uint", 1, "uint", 32, "ptr", 0, "ptr")
+}
+SaveBitmapPngUnderKB(hb, w, h, outPath, maxKB, &failureReason) {
+    FileAppend("fixture image", outPath)
+    return true
+}
+RegisterScreenshotForStartupCleanup(*) {
+}
+ShowCaptureFailure(*) {
+}
+showText(*) {
+}
+flushTranslate(files) {
+    global fixtureSent, fixtureTranslationThrow, fixtureCapturePaths
+    if fixtureTranslationThrow
+        throw Error("Synthetic process launch failure")
+    fixtureSent := files.Clone()
+    Check(!fixtureCapturePaths.Has(files[1]), "capture path is unique")
+    fixtureCapturePaths[files[1]] := true
+    return true
 }

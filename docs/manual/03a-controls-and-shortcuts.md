@@ -33,6 +33,7 @@ Choose **Keyboard** under **Input bindings** to change a shortcut, disable it, o
 | Action | Default |
 | --- | --- |
 | Capture + Translate | Ctrl+Shift+T |
+| Translate selected area… | Unassigned; choose a shortcut |
 | Detailed explanation (previously Explain last translation) | Ctrl+Shift+E |
 | Quick explanation | Unassigned; choose a shortcut |
 | Show/Hide Translator | Ctrl+Shift+H |

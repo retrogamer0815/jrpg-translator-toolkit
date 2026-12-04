@@ -2,7 +2,7 @@
 #SingleInstance Off
 #Warn
 #NoTrayIcon
-;@Ahk2Exe-SetVersion 1.1.0.0
+;@Ahk2Exe-SetVersion 1.2.0.0
 ;@Ahk2Exe-SetName JRPG Translator
 ;@Ahk2Exe-SetDescription JRPG Translator
 ;@Ahk2Exe-SetCopyright Copyright (c) 2025 retrogamer0815
@@ -80,7 +80,7 @@ global CPBigBoxFocusFrame := Map("key", "", "rect", "", "thickness", 3, "parts",
 global CPBigBoxPaintButtons := Map()
 global CPBigBoxPaintRegistered := false
 global GameProfileLastError := ""
-global APP_VERSION := "1.1.0"
+global APP_VERSION := "1.2.0"
 global PROJECT_URL := "https://github.com/retrogamer0815/jrpg-translator-toolkit"
 global BUG_REPORT_URL := PROJECT_URL "/issues/new"
 global WRITTEN_GUIDE_URL := PROJECT_URL "/blob/main/docs/manual/README.md"
@@ -6215,7 +6215,7 @@ CPBigBoxSettingsGroups(page := "") {
         case "screenshot":
             return [
                 ["AI SETTINGS", ["ai_provider", "ai_model", "ai_detail"]],
-                ["FORMATTING /`nCAPTURE", ["shot_highlight", "shot_speakerColor", "capture_settings"]],
+                ["FORMATTING /`nCAPTURE", ["shot_highlight", "shot_speakerColor", "capture_settings", "cap_temporary"]],
                 ["STARTUP", ["shot_openOnStartup", "shot_alwaysOnTop", "shot_clearOnStartup"]]
             ]
         case "audio":
@@ -6330,6 +6330,8 @@ CPBigBoxScreenshotHintDetail(key) {
             return "Turn this off to display inferred subjects and pronouns without italics."
         case "shot_speakerColor":
             return "Adjust the speaker name color on the Translation Window page."
+        case "cap_temporary":
+            return "Select an area and translate it once. Your usual capture target stays unchanged."
         case "capture_settings":
             return "The capture menu supports both a screen region and a specific game window."
         case "shot_openOnStartup":
@@ -6426,6 +6428,8 @@ CPBigBoxUpdateSettingsHint(key := "") {
         help := "Play audible sound, then test the selected input. Stop Audio Translation first. No AI request is made."
     else if key = "audio_power"
         help := "Start or stop live audio translation using the current provider, model, language and input."
+    else if key = "cap_temporary"
+        help := "Select an area and confirm to translate it once. Your usual capture target stays unchanged."
     else if key = "capture_settings"
         help := "Choose a capture region or game window, or adjust the capture image size limit."
     else if key = "ctrl_keyboard"
@@ -6710,7 +6714,7 @@ CPBigBoxUpdateCaptureContent(captureHelpKey := "") {
     CPBigBoxControls["capture_settings"].Text := "Capture…`n" (mode = "window" ? "Window" : "Region")
     CPBigBoxControls["cap_max"].Text := "Capture image size limit`n" capMaxKB " KB"
     CPBigBoxControls["cap_note"].Text := summary "`n`n"
-        . (CPBigBoxCaptureNotice != "" ? CPBigBoxCaptureNotice : "Choose a new target, or keep the existing selection. No capture is made here.")
+        . (CPBigBoxCaptureNotice != "" ? CPBigBoxCaptureNotice : "Choose a normal capture target, or translate another area just once.")
     if CPBigBoxCurrentPage = "quickCapture" {
         if captureHelpKey = ""
             captureHelpKey := CPBigBoxPageFocus.Get("quickCapture", "cap_region")
@@ -6718,9 +6722,11 @@ CPBigBoxUpdateCaptureContent(captureHelpKey := "") {
             ? "Select a fixed rectangular area of the screen for game-text captures.`nUse the mouse or controller to draw the area; no capture is made yet."
             : captureHelpKey = "cap_window"
             ? "Choose the game window that should be used for game-text captures.`nThe selection follows that window instead of fixed screen coordinates; no capture is made yet."
+            : captureHelpKey = "cap_temporary"
+            ? "Select an area and confirm to capture and translate it once.`nYour usual region or window stays unchanged; Esc / B cancels."
             : captureHelpKey = "cap_max"
             ? "Set the largest file size allowed for each capture image.`nSmaller limits reduce data use, but very small images can lose fine text detail."
-            : "Choose where game text should be captured from, or adjust the capture image size limit.`nThese options change capture setup only; they do not start a translation."
+            : "Choose where game text should be captured from, or adjust the capture image size limit.`nTranslate selected area captures and translates once without changing your normal target."
         if CPBigBoxControls["modeBody"].Text != help
             CPBigBoxControls["modeBody"].Text := help
         CPBigBoxControls["pageHint"].Text := (CPBigBoxCaptureParent = "screenshot" ? "Game Text Translation" : "Home")
@@ -6736,7 +6742,10 @@ CPBigBoxUpdateCaptureContent(captureHelpKey := "") {
 CPBigBoxBeginCapture(kind, *) {
     global CPBigBoxCurrentPage, CPBigBoxCaptureLaunching, CPBigBoxCaptureWatch, CPBigBoxCaptureNotice
     global CPPreviousForegroundHwnd, capMaxKB, iniPath, overlayAhk
-    if !CPBigBoxPageNavigationAllowed() || CPBigBoxCurrentPage != "quickCapture" || (kind != "region" && kind != "window")
+    temporary := kind = "temporary"
+    if !CPBigBoxPageNavigationAllowed() || CPBigBoxAIChoiceActive()
+        || (CPBigBoxCurrentPage != "quickCapture" && !(temporary && CPBigBoxCurrentPage = "screenshot"))
+        || (kind != "region" && kind != "window" && !temporary)
         return
     CPBigBoxCaptureLaunching := true
     try {
@@ -6744,7 +6753,7 @@ CPBigBoxBeginCapture(kind, *) {
             throw Error("Overlay script not found. Check its path in Advanced Settings.")
         if !EnsureTranslatorForCapture()
             throw Error("Could not open the Translator. Check its path in Advanced Settings.")
-        CPBigBoxCaptureNotice := "Selecting " kind "…"
+        CPBigBoxCaptureNotice := temporary ? "Select an area to translate once…" : "Selecting " kind "…"
         CPBigBoxCaptureWatch := Map("active", true, "kind", kind,
             "seq", IniRead(iniPath, "capture", "pickSeq", ""), "path", iniPath,
             "returnHwnd", CPPreviousForegroundHwnd, "started", DllCall("kernel32\GetTickCount64", "uint64"))
@@ -6777,7 +6786,9 @@ CPBigBoxWatchCapture(*) {
         if seq != "" && seq != state["seq"] {
             status := IniRead(state["path"], "capture", "pickStatus", "")
             CPBigBoxFinishCapture(status = "canceled" ? "Selection cancelled. Your previous capture target was kept."
-                : status = "failed" ? "Capture selection failed. Check your settings folder and try again."
+                : status = "failed" ? "Capture selection failed. Your previous capture target was kept."
+                : status = "captured" ? "Area captured for translation. Your usual capture target was kept."
+                : status = "busy" ? "A translation is already in progress. Please wait, then try again."
                 : "Capture selection updated. No capture was made.")
         } else if DllCall("kernel32\GetTickCount64", "uint64") - state["started"] >= 125000 {
             ; The existing overlay selector cancels itself after 120 seconds.
@@ -7814,7 +7825,7 @@ CPBigBoxBuildPageNavigation() {
         CPBigBoxNavigationRows.Push([CPBigBoxControls["ai_provider"],
             CPBigBoxControls["ai_model"], CPBigBoxControls["ai_detail"]])
     } else if CPBigBoxCurrentPage = "quickCapture" {
-        CPBigBoxNavigationRows.Push([CPBigBoxControls["cap_region"], CPBigBoxControls["cap_window"], CPBigBoxControls["cap_max"]])
+        CPBigBoxNavigationRows.Push([CPBigBoxControls["cap_region"], CPBigBoxControls["cap_window"], CPBigBoxControls["cap_max"], CPBigBoxControls["cap_temporary"]])
     } else if CPBigBoxCurrentPage = "captureLimit" {
         CPBigBoxNavigationRows.Push([CPBigBoxControls["cap_minus500"], CPBigBoxControls["cap_minus100"],
             CPBigBoxControls["cap_plus100"], CPBigBoxControls["cap_plus500"]],
@@ -7938,6 +7949,8 @@ CPBigBoxApplyPageVisibility() {
         CPBigBoxControls[key].Visible := !choosing && !isLimit && !isOverlayEdit && !isControlSub && !isManage && !isSetup
         CPBigBoxControls[key].Enabled := !choosing && !isLimit && !isOverlayEdit && !isControlSub && !isManage && !isSetup
     }
+    CPBigBoxControls["cap_temporary"].Visible := isCapture || (CPBigBoxCurrentPage = "screenshot" && !choosing)
+    CPBigBoxControls["cap_temporary"].Enabled := CPBigBoxControls["cap_temporary"].Visible
     for key in ["cap_region", "cap_window", "cap_max", "cap_note"] {
         CPBigBoxControls[key].Visible := isCapture
         CPBigBoxControls[key].Enabled := isCapture
@@ -8846,8 +8859,10 @@ CPBigBoxDashboardResize(bigBoxGui, minMax, width, height) {
                 cpInputStatusW, Max(20, cpGroupH - cpInputStatusTitleH - cpInputStatusGap))
         }
     }
-    for index, key in ["cap_region", "cap_window", "cap_max"]
-        CPBigBoxControls[key].Move(cpPanelInnerX + (index - 1) * (cpAIWidth + cpTileGapX), cpActionTop, cpAIWidth, cpTileH)
+    for index, key in ["cap_region", "cap_window", "cap_max", "cap_temporary"] {
+        if CPBigBoxCurrentPage = "quickCapture" || key != "cap_temporary"
+            CPBigBoxControls[key].Move(cpPanelInnerX + (index - 1) * (cpTileW + cpTileGapX), cpActionTop, cpTileW, cpTileH)
+    }
     CPBigBoxControls["cap_note"].Move(cpPanelInnerX, cpActionTop + cpTileH + cpTileGapY,
         cpPanelInnerW, Max(40, cpGridBottom - cpActionTop - cpTileH - cpTileGapY))
     CPBigBoxControls["cap_value"].Move(cpPanelInnerX, cpActionTop, cpPanelInnerW, cpTileH)
@@ -9394,7 +9409,7 @@ CPBigBoxButtonKeys() {
     keys := ["pagePrevious", "pageNext", "backHome", "advanced", "return",
         "ai_provider", "ai_model", "ai_detail", "qai_provider", "qai_model", "qai_detail",
         "explain_detailed", "explain_quick", "listChoice3", "capture_settings", "audio_power",
-        "cap_region", "cap_window", "cap_max"]
+        "cap_region", "cap_window", "cap_max", "cap_temporary"]
     for key in CPBigBoxCaptureLimitKeys()
         keys.Push(key)
     for key in CPBigBoxOverlayKeys()
@@ -9931,6 +9946,8 @@ CPBigBoxDashboardCreate() {
             kind = "region" ? "Select region…" : "Select window…")
         CPBigBoxControls["cap_" kind].OnEvent("Click", CPBigBoxBeginCapture.Bind(kind))
     }
+    CPBigBoxControls["cap_temporary"] := cpGui.Add("Button", "x80 y350 w350 h80 Hidden", "Translate selected area…")
+    CPBigBoxControls["cap_temporary"].OnEvent("Click", CPBigBoxBeginCapture.Bind("temporary"))
     CPBigBoxControls["cap_max"] := cpGui.Add("Button", "x80 y350 w350 h80 Hidden", "Capture image size limit")
     CPBigBoxControls["cap_max"].OnEvent("Click", CPBigBoxOpenCaptureLimit)
     CPBigBoxControls["cap_note"] := cpGui.Add("Text", "x80 y440 w1000 h100 Hidden", "")
@@ -12424,6 +12441,7 @@ try Hotkey("$Left", CPNavLeft, "On")
 ; Later we can add per-profile overrides if desired.
 global hotkeyActions := [
     "screenshot_translate",
+    "translate_selected_area",
 	"explain_last_translation",
     "quick_explanation",
 	"hide_show_translator",
@@ -12438,6 +12456,7 @@ global hotkeyActions := [
 
 global hotkeyLabels := Map(
     "screenshot_translate",       "Capture + Translate",
+    "translate_selected_area",    "Translate selected area…",
     "explain_last_translation",   "Detailed explanation",
     "quick_explanation",          "Quick explanation",
 	"hide_show_translator",       "Show/Hide Translator",
@@ -12451,6 +12470,7 @@ global hotkeyLabels := Map(
 )
 
 global hotkeyDefaults := Map(
+    "translate_selected_area",    "",        ; Opt-in: preserve existing game bindings.
     "screenshot_translate",       "^+t",    ; Ctrl+Shift+T
     "explain_last_translation",   "^+e",    ; Ctrl+Shift+E
     "quick_explanation",          "",       ; Opt-in: avoid existing game/controller bindings.
@@ -13991,13 +14011,22 @@ EnsureTranslatorForCapture() {
     return false
 }
 
+CPTranslateSelectedArea(*) {
+    global CP_PRESENTATION_MODE, __CapWatchActive
+    if CP_PRESENTATION_MODE = "bigbox" && CPBigBoxDashboardAlive()
+        return CPBigBoxBeginCapture("temporary")
+    if (IsSet(__CapWatchActive) && __CapWatchActive)
+        return
+    _SendCapPick("temporary", "controller")
+}
+
 _SendCapPick(kind, inputSource := "mouse") {
     global capMaxKB
     ; compose a simple, future-proof key=value payload
     payload := "capcmd=pick"
             .  "|kind=" kind
             .  "|maxkb=" capMaxKB
-            .  "|regionpreset=" ((kind = "region" && inputSource != "mouse") ? 1 : 0)
+            .  "|regionpreset=" ((kind != "window" && inputSource != "mouse") ? 1 : 0)
 
     if !EnsureTranslatorForCapture() {
         Toast("Could not open Translator")
@@ -14011,7 +14040,8 @@ _SendCapPick(kind, inputSource := "mouse") {
         Toast("Translator did not become ready")
         return
     }
-    Toast("Pick " (kind = "region" ? "region" : "window"))
+    if kind != "temporary"
+        Toast("Pick " (kind = "region" ? "region" : "window"))
 }
 
 ; Push current Game Text Translation selections to environment so the next run uses them
@@ -31267,6 +31297,9 @@ HotkeyToSendSpec(hk) {
 FireHotkeyAction(action) {
     global iniPath, hotkeyDefaults
 
+    if action = "translate_selected_area"
+        return CPTranslateSelectedArea()
+
     ; Push latest Screenshot-Translation settings (incl. â€œHighlight guessed subjectsâ€)
     ; immediately before any screenshot-related trigger.
     if (action = "screenshot_translate"
@@ -32210,6 +32243,8 @@ CPControllerDispatchAction(action) {
         switch action {
             case "screenshot_translate":
                 CPControllerTranslatorAction("cmd.oneshot_translate")
+            case "translate_selected_area":
+                CPControllerTranslatorAction("cmd.translate_selected_area")
             case "explain_last_translation":
                 ExplainNow()
             case "quick_explanation":
@@ -39670,6 +39705,12 @@ CPDesktopCreateScreenshotPage() {
     btnST := CPDesktopPageRegisterControl(1, "captureTranslate",
         ui.AddButton("x0 y0 w192 h38 Hidden", "Capture && Translate"), "panel")
     btnST.OnEvent("Click", (*) => FireHotkeyAction("screenshot_translate"))
+    shot["translateSelectedArea"] := CPDesktopPageRegisterControl(1, "translateSelectedArea",
+        ui.AddButton("x0 y0 w230 h38 Hidden", "Translate selected area…"), "panel")
+    shot["translateSelectedArea"].OnEvent("Click", CPTranslateSelectedArea)
+    shot["temporaryHelp"] := CPDesktopPageRegisterControl(1, "temporaryHelp",
+        ui.AddText("x0 y0 w300 h38 Hidden", "Translate a different area once, keeping your usual capture target."), "panel")
+    CPRegisterMutedControl(shot["temporaryHelp"])
     btnTS := CPDesktopPageRegisterControl(1, "takeScreenshot",
         ui.AddButton("x0 y0 w160 h38 Hidden", "Make Capture"), "panel")
     btnTS.OnEvent("Click", (*) => FireHotkeyAction("take_screenshot"))
@@ -39719,7 +39760,7 @@ CPDesktopCreateScreenshotPage() {
 
     for key in ["models", "prompts", "advanced", "multi"]
         CPDesktopRegisterPaint(shot[key], "link", "panel")
-    for ctrl in [btnST, btnTS, btnSTO, btnCapPick]
+    for ctrl in [btnST, btnTS, btnSTO, btnCapPick, shot["translateSelectedArea"]]
         CPDesktopRegisterPaint(ctrl, ctrl = btnST ? "primary" : "button", "panel")
     for ctrl in [ddlProv, ddlIMG, ddlIMG_GM, ddlPrompt] {
         CPDesktop["combos"][ctrl.Hwnd] := Map("ctrl", ctrl,
@@ -40077,7 +40118,7 @@ CPDesktopLayoutScreenshot(w) {
     s["prompts"].Text := "Manage…"
     CPDesktopPlace(s["prompts"], promptX, promptY + 62, 100, 28)
     captureY := aiY + aiH + 16
-    multi := CPDesktop["multi"], capturePanelH := multi ? 218 : 178
+    multi := CPDesktop["multi"], capturePanelH := multi ? 280 : 240
     CPDesktopPlace(s["capturePanel"], panelX, captureY, panelW, capturePanelH)
     CPDesktopPlace(s["capture"], x, captureY + 18, contentW - 164, 26)
     btnCapPick.Text := "Change capture…"
@@ -40092,9 +40133,11 @@ CPDesktopLayoutScreenshot(w) {
     CPDesktopPlace(btnST, x, captureY + 84, primaryW, 38)
     CPDesktopPlace(btnTS, x + primaryW + 12, captureY + 84, secondaryW, 38)
     CPDesktopPlace(btnSTO, x + primaryW + secondaryW + 24, captureY + 84, secondaryW, 38)
+    CPDesktopPlace(s["translateSelectedArea"], x, captureY + 132, 230, 38)
+    CPDesktopPlace(s["temporaryHelp"], x + 244, captureY + 132, contentW - 244, 42)
     s["multi"].Text := (multi ? "▾" : "▸") "  Using multiple captures"
-    CPDesktopPlace(s["multi"], x, captureY + 132, 310, 28)
-    CPDesktopPlace(s["multiHelp"], x + 14, captureY + 164, contentW - 14, 42, multi)
+    CPDesktopPlace(s["multi"], x, captureY + 194, 310, 28)
+    CPDesktopPlace(s["multiHelp"], x + 14, captureY + 226, contentW - 14, 42, multi)
     formatY := captureY + capturePanelH + 16
     expanded := CPDesktop["advanced"], formatH := expanded ? 352 : 206
     CPDesktopPlace(s["formatPanel"], panelX, formatY, panelW, formatH)
@@ -42428,7 +42471,7 @@ CPDesktopOrderTabStops() {
     } else if tab.Value = 1 {
         model := StrLower(ddlProv.Text) = "gemini" ? ddlIMG_GM : ddlIMG
         pageStops := [ddlProv, model, s["models"], ddlPrompt, s["prompts"], btnCapPick,
-            btnST, btnTS, btnSTO, s["multi"], chkGuess, chkName, s["advanced"], chkOpenTW, chkTop_TW, chkDel, eCapMax]
+            btnST, btnTS, btnSTO, s["translateSelectedArea"], s["multi"], chkGuess, chkName, s["advanced"], chkOpenTW, chkTop_TW, chkDel, eCapMax]
     } else if tab.Value = 2 {
         a := CPDesktop["audioPage"], model := StrLower(ddlAProv.Text) = "gemini" ? ddlA_GM : ddlTR
         pageStops := [ddlAProv, model, a["models"], ddlAudioTarget, ddlSpeaker, btnSpRef, btnAudioTest, a["troubleshoot"], a["power"]]

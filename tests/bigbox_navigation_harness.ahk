@@ -285,7 +285,7 @@ try {
         TestAssert(CPBigBoxControls["pageNext"].Enabled = quickAI, "AI quick view exposes page-switching arrows")
         TestAssert(TestControlShown(CPBigBoxControls["pageNext"]) = quickAI, "AI quick view shows page arrows")
         TestAssert(CPBigBoxNavigationControls.Length = (CPBigBoxAIDomain() != "" || testTile[3] = "quickCapture"
-            || testTile[3] = "quickControls" ? (testTile[3] = "quickExplanation" ? 10 : quickAI ? 8 : 6) : testTile[3] = "quickOverlays" ? 8 : 3),
+            || testTile[3] = "quickControls" ? (testTile[3] = "quickExplanation" ? 10 : quickAI ? 8 : testTile[3] = "quickCapture" ? 7 : 6) : testTile[3] = "quickOverlays" ? 8 : 3),
             "Quick view focus includes only shown page arrows")
         TestAssert(InStr(CPBigBoxControls["pageHint"].Text, "Home ›"), "Quick view shows Home breadcrumb")
         for testQuickDirection in [1, -1] {
@@ -924,7 +924,7 @@ TestScreenshotPreferences() {
     testLibrarySaving := IniRead(iniPath, "cfg", "saveStudyLibrary")
     testExternalBefore := TestExternalCalls
     CPBigBoxSetPage("screenshot", false)
-    TestAssert(CPBigBoxNavigationControls.Length = 14, "Screenshot page has nine settings/actions plus navigation")
+    TestAssert(CPBigBoxNavigationControls.Length = 15, "Screenshot page has ten settings/actions plus navigation")
     TestAssert(CPBigBoxNavigationRows.Length = 5, "Screenshot page uses three semantic setting rows")
     TestAssert(FileRead(iniPath) = testOriginalIni, "Opening Screenshot page does not change settings")
     for groupIndex, group in CPBigBoxSettingsGroups("screenshot") {
@@ -1574,12 +1574,13 @@ TestBigBoxStage3D() {
         CPBigBoxSetPage("home", false)
         CPBigBoxDashboardSetFocus(CPBigBoxDashboardControlIndex(CPBigBoxControls["capture"]))
         CPBigBoxOpenCaptureSettings()
-        TestAssert(CPBigBoxCaptureParent = "home" && CPBigBoxNavigationControls.Length = 6,
+        TestAssert(CPBigBoxCaptureParent = "home" && CPBigBoxNavigationControls.Length = 7,
             "Capture opens as a modern Home quick view")
         captureHelp := Map(
             "cap_region", "Select a fixed rectangular area of the screen for game-text captures.",
             "cap_window", "Choose the game window that should be used for game-text captures.",
-            "cap_max", "Set the largest file size allowed for each capture image."
+            "cap_max", "Set the largest file size allowed for each capture image.",
+            "cap_temporary", "Select an area and confirm to capture and translate it once."
         )
         captureHelpSeen := Map()
         for captureHelpKey, expectedHelp in captureHelp {
@@ -1673,7 +1674,7 @@ TestBigBoxStage3D() {
         TestAssert(!CPBigBoxCaptureWatch["active"] && TestCaptureResumes = resumed + 1
             && InStr(CPBigBoxCaptureNotice, "did not respond"), "Capture send failure restores dashboard and stops its watcher")
         TestCaptureSendOK := true
-        for captureKind in ["region", "window"] {
+        for captureKind in ["region", "window", "temporary"] {
             CPBigBoxDashboardSetFocus(CPBigBoxDashboardControlIndex(CPBigBoxControls["cap_" captureKind]))
             CPControllerResetNavigation()
             CPControllerHandleNavigation(TestSnapshot(), CPBigBoxGui.Hwnd)
@@ -1697,6 +1698,16 @@ TestBigBoxStage3D() {
                 && IniRead(iniPath, "capture", "rect") = targetBefore && TestCaptureSends.Length = sentBefore,
                 "Cancel returns without changing target or relaunching from held A")
         }
+        CPBigBoxSetPage("screenshot", false)
+        CPBigBoxBeginCapture("temporary")
+        TestAssert(CPBigBoxCaptureWatch["active"] && InStr(TestCaptureSends[-1], "kind=temporary"),
+            "Game Text page starts one-time capture without changing pages")
+        IniWrite("captured", iniPath, "capture", "pickStatus")
+        IniWrite("test-temporary-captured", iniPath, "capture", "pickSeq")
+        CPBigBoxWatchCapture()
+        TestAssert(!CPBigBoxCaptureWatch["active"] && InStr(CPBigBoxCaptureNotice, "usual capture target was kept"),
+            "One-time capture completes through the normal return watcher")
+        CPBigBoxSetPage("quickCapture", false)
         CPBigBoxBeginCapture("region")
         IniWrite("selected", iniPath, "capture", "pickStatus")
         IniWrite("test-selected", iniPath, "capture", "pickSeq")

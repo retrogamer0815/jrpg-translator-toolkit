@@ -15,7 +15,7 @@ Input, or DS4Windows remain optional for custom and multi-function mappings.
 
 ## User manual
 
-Read the **[complete user manual for v1.1.0](docs/manual/README.md)**
+Read the **[complete user manual for v1.2.0](docs/manual/README.md)**
 for setup, controllers, every main feature, LaunchBox / Big Box, Study Library,
 Anki, troubleshooting, and backups. The manual includes real screenshots, a labeled
 desktop overview, and clearly marked placeholders for the remaining screenshots.
@@ -37,6 +37,12 @@ Translated dialogue appears in the overlay while a voiced cutscene is playing.
 </p>
 
 ### Game Text Translation Modes
+
+Use **[Translate selected area…](docs/manual/04-game-text-translation.md#translate-another-area-just-once)**
+to translate a chapter title, menu, or sign once without changing your normal
+dialogue capture region. Select the area and confirm to translate it immediately.
+The action is available on desktop and in Big Box, with its own configurable
+keyboard shortcut or controller binding.
 
 Choose a compact translation-only overlay or include the Japanese transcript
 and kanji readings for language study. Click either image to view it at full

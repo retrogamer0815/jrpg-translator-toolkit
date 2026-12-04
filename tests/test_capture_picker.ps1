@@ -27,6 +27,7 @@ $names = @(
     'CapPickInitializeButtonStates', 'CapPickHandlePendingControllerButtons', 'CapPickControllerKey',
     'CancelAnyPick', 'BeginPickHide', 'EndPickHide', 'CapPickFailSafe',
     'CapPickClampRegionRect', 'CapPickApplyRegionRect', 'CapPickInitialRegionRect',
+    'StartPickTranslateRegion', 'StartPickTranslateRegionCore', 'FinishTemporaryRegionTranslation', 'CaptureSelectedRegionToFile', 'CaptureOnceToFile',
     'StartPickRegion', 'StartPickRegionCore', 'RegionMessageIsCurrent', 'RegionMessagePoint',
     'Region_LButtonDown', 'RegionBeginDrag', 'Region_LButtonUp', 'RegionEndDrag',
     'DrawBand', 'DrawBandCore', 'DestroySelOverlay', 'FinishRegionPick', 'FinishRegionPickRect',

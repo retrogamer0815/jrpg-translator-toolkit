@@ -1350,9 +1350,12 @@ CapPickUpdateHud(force := false) {
     if (state["kind"] = "region") {
         regionW := state.Has("w") ? state["w"] : 0
         regionH := state.Has("h") ? state["h"] : 0
+        temporary := state.Get("translateOnce", false)
+        confirmText := temporary ? "translates once" : "saves"
+        heading := temporary ? "Translate selected area (one time)" : "Select capture region"
         detail := "Left stick or arrows: move | Right stick or hold Screenshot + Translate + arrows: resize"
-            . "`nEnter / controller A saves | Esc / controller B cancels | " regionW " x " regionH
-        try state["hudText"].Text := "Select capture region | " controllerLine "`n" detail
+            . "`nEnter / controller A " confirmText " | Esc / controller B cancels | " regionW " x " regionH
+        try state["hudText"].Text := heading " | " controllerLine "`n" detail
     } else {
         label := state.Has("currentCandidate") && IsObject(state["currentCandidate"])
             ? state["currentCandidate"]["label"] : "No window selected"
@@ -1917,7 +1920,23 @@ StartPickRegion(maxKB := "", showSavedRegion := true, *) {
     return CapPickRun(StartPickRegionCore, maxKB, showSavedRegion)
 }
 
-StartPickRegionCore(maxKB, showSavedRegion) {
+StartPickTranslateRegion(maxKB := "", showSavedRegion := true, *) {
+    return CapPickRun(StartPickTranslateRegionCore, maxKB, showSavedRegion)
+}
+
+StartPickTranslateRegionCore(maxKB, showSavedRegion) {
+    global __CapPickBusy, __TranslationPid
+    if __CapPickBusy
+        return false
+    if (__TranslationPid && ProcessExist(__TranslationPid)) {
+        CapPickSignalCompletion("busy")
+        showText("A translation is already in progress. Please wait, then select an area to translate.")
+        return false
+    }
+    return StartPickRegionCore(maxKB, showSavedRegion, true)
+}
+
+StartPickRegionCore(maxKB, showSavedRegion, translateOnce := false) {
     global __Sel_Active, __Sel_Gui, __Sel_Kind, Cap_MaxKB
     global __SelBand, __SelTimerRunning
     global __Sel_sx, __Sel_sy, __Sel_ex, __Sel_ey, __SelDragging
@@ -1954,6 +1973,7 @@ StartPickRegionCore(maxKB, showSavedRegion) {
 
     CapPickInitialRegionRect(&initialX, &initialY, &initialW, &initialH)
     CapPickStartState("region")
+    __CapPickState["translateOnce"] := translateOnce
     if showSavedRegion {
         CapPickApplyRegionRect(initialX, initialY, initialW, initialH)
     } else {
@@ -2055,6 +2075,10 @@ FinishRegionPickRect(x, y, w, h) {
     __Sel_Active := false
     __CapPickState["active"] := false ; commit at most once
     CapPickClampRegionRect(&x, &y, &w, &h)
+    if __CapPickState.Get("translateOnce", false) {
+        FinishTemporaryRegionTranslation(x, y, w, h)
+        return
+    }
     rectText := x "," y "," w "," h
     IniWrite(rectText, ControlIni, "capture", "rect")
     IniWrite("region", ControlIni, "capture", "mode")
@@ -2346,6 +2370,56 @@ FinishWindowCandidate() {
     }
     CapPickEndSession("selected")
     ToolTip("Selected: " selectedText), SetTimer(() => ToolTip(""), -900)
+}
+
+FinishTemporaryRegionTranslation(x, y, w, h) {
+    ; Remove every selector window, but keep the overlays and control panel
+    ; hidden until the image is safely captured. Never write the capture target.
+    captured := false, temporaryCapturePath := "", temporaryCaptureFailure := "capture_failed"
+    try {
+        CancelAnyPick()
+        ToolTip()
+        try DllCall("dwmapi\DwmFlush")
+        Sleep(40)
+        captured := CaptureSelectedRegionToFile(x, y, w, h, &temporaryCapturePath, &temporaryCaptureFailure)
+    } finally {
+        CapPickEndSession(captured ? "captured" : "failed")
+    }
+    if !captured {
+        ShowCaptureFailure(temporaryCaptureFailure)
+        return false
+    }
+    ; Explicit input bypasses the multi-capture queue and keeps normal source
+    ; tracking for a subsequent quick/detailed explanation of this translation.
+    return flushTranslate([temporaryCapturePath])
+}
+
+CaptureSelectedRegionToFile(x, y, w, h, &outPath, &failureReason) {
+    global ControlIni, Cap_MaxKB, captureDir, __GDI_Ready
+    static sequence := 0
+    outPath := "", failureReason := ""
+    InitGDIPlus()
+    if !__GDI_Ready {
+        failureReason := "gdi_unavailable"
+        return false
+    }
+    cd := ResolvePath(captureDir)
+    if !DirExist(cd)
+        DirCreate(cd)
+    ; A separate, unique filename cannot overwrite a buffered normal capture.
+    sequence += 1
+    outPath := cd "\" FormatTime("", "yyyyMMdd-HHmmss") "_selected_" ProcessExist() "_" sequence ".png"
+    maxKB := ReadIniInt(ControlIni, "capture", "maxKB", Cap_MaxKB, 100, 10000)
+    hb := CaptureRectToBitmap(x, y, w, h)
+    if !hb {
+        failureReason := "capture_failed"
+        return false
+    }
+    try ok := SaveBitmapPngUnderKB(hb, w, h, outPath, maxKB, &failureReason)
+    finally DllCall("DeleteObject", "Ptr", hb)
+    if ok
+        RegisterScreenshotForStartupCleanup(outPath)
+    return ok
 }
 
 ; Produce a screenshot file from current selection (persisted)
@@ -2810,7 +2884,9 @@ WM_COPYDATA(wParam, lParam, msg, hwnd) {
 	
 	    ; Handle capture picker command after parsing all pairs
     if capPickRequested {
-        if (capPickKind = "region")
+        if (capPickKind = "temporary")
+            StartPickTranslateRegion(capPickMaxKB, showSavedRegion)
+        else if (capPickKind = "region")
             StartPickRegion(capPickMaxKB, showSavedRegion)
         else
             StartPickWindow(capPickMaxKB)
@@ -3962,6 +4038,9 @@ flushTranslate(files := unset) {
 }
 
 FlushTranslateCore(files := unset) {
+    global __CapPickBusy
+    if __CapPickBusy
+        return false
     global ShotBuf, pythonExe, translatorPy, ControlIni
     global __TranslationPid, __TranslationRequestId, __TranslationStartedAt, __TranslationExitedAt
     local fileList, n
@@ -4088,6 +4167,9 @@ RemoveAcceptedCaptures(acceptedFiles) {
 }
 
 oneshotTranslate(*) {
+    global __CapPickBusy
+    if __CapPickBusy
+        return false
     global captureDir
     InitGDIPlus()
     if (!__GDI_Ready) {
@@ -4146,6 +4228,9 @@ FlushBufferedScreenshots(*) {
 ; - adds it to ShotBuf so you can batch with flushTranslation later
 ;------------------------------------------------------------------------------
 TakeScreenshotOnly(*) {
+    global __CapPickBusy
+    if __CapPickBusy
+        return false
     global ShotBuf
 
     local f := ""
@@ -4197,6 +4282,7 @@ RegisterAllHotkeys() {
         if (tmpHk = "")
             tmpHk := IniRead(ControlIni, "hotkeys", "oneshot_translate", "")
         m["oneshot_translate"]  := tmpHk
+        m["translate_selected_area"] := IniRead(ControlIni, "hotkeys", "translate_selected_area", "")
         m["recapture_region"]   := IniRead(ControlIni, "hotkeys", "recapture_region", "")
         m["take_screenshot"]    := IniRead(ControlIni, "hotkeys", "take_screenshot", "")
         m["screenshot_translation"] := IniRead(ControlIni, "hotkeys", "screenshot_translation", "")
@@ -4219,6 +4305,7 @@ RegisterAllHotkeys() {
     fun["flush_translation"] := flushTranslate
     fun["redefine_region"]   := redefineRegion
     fun["oneshot_translate"] := oneshotTranslate
+    fun["translate_selected_area"] := (*) => StartPickTranslateRegion()
     fun["toggle_top"]        := ToggleTop
     fun["toggle_audio"]      := ToggleAudioListening
 	fun["recapture_region"]  := StartPickRegion
@@ -4249,7 +4336,7 @@ RegisterAllHotkeys() {
         ; Screenshot + Translate is a gameplay action. If JoyToKey mirrors a
         ; controller shoulder as its keyboard hotkey while the control panel is
         ; active, let the panel use that shoulder for tab navigation only.
-        suppressInControlPanel := action = "oneshot_translate"
+        suppressInControlPanel := action = "oneshot_translate" || action = "translate_selected_area"
         cb := OverlayConfiguredHotkeyDispatch.Bind(fun[action], suppressInControlPanel)
         Hotkey(hk, cb, "On")             ; bind (explicitly ON in v2)
         __HK_REG[hk] := cb               ; store callback object for proper unbind
@@ -4268,6 +4355,7 @@ global __HK_FLAG := OVERLAY_TEMP_DIR "\hotkeys.reload"
 global __CMD_TOGGLE_EXPL := OVERLAY_TEMP_DIR "\cmd.toggle_explainer"
 global __CMD_TOGGLE_TRANSLATOR := OVERLAY_TEMP_DIR "\cmd.toggle_translator"
 global __CMD_RECAPTURE_REGION := OVERLAY_TEMP_DIR "\cmd.recapture_region"
+global __CMD_TRANSLATE_SELECTED_AREA := OVERLAY_TEMP_DIR "\cmd.translate_selected_area"
 global __CMD_ONESHOT_TRANSLATE := OVERLAY_TEMP_DIR "\cmd.oneshot_translate"
 global __CMD_TAKE_SCREENSHOT := OVERLAY_TEMP_DIR "\cmd.take_screenshot"
 global __CMD_SCREENSHOT_TRANSLATION := OVERLAY_TEMP_DIR "\cmd.screenshot_translation"
@@ -4292,6 +4380,7 @@ CheckCmdSignals() {
     global __CMD_ONESHOT_TRANSLATE, __CMD_TAKE_SCREENSHOT, __CMD_SCREENSHOT_TRANSLATION
     global __CMD_EXPLAIN_START, __CMD_SHOW_TRANSLATOR_MESSAGE, __CMD_SHOW_EXPLAINER_MESSAGE
     global __TRANSLATOR_MESSAGE_FILE, __EXPLAINER_MESSAGE_FILE
+    global __CMD_TRANSLATE_SELECTED_AREA
     global __EXPLAIN_MODE
     ; Only Explainer reacts to this command
     if (__EXPLAIN_MODE && FileExist(__CMD_TOGGLE_EXPL)) {
@@ -4322,6 +4411,10 @@ CheckCmdSignals() {
     if FileExist(__CMD_RECAPTURE_REGION) {
         try FileDelete(__CMD_RECAPTURE_REGION)
         try StartPickRegion()
+    }
+    if FileExist(__CMD_TRANSLATE_SELECTED_AREA) {
+        try FileDelete(__CMD_TRANSLATE_SELECTED_AREA)
+        StartPickTranslateRegion()
     }
     if FileExist(__CMD_ONESHOT_TRANSLATE) {
         try FileDelete(__CMD_ONESHOT_TRANSLATE)

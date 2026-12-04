@@ -62,17 +62,26 @@ Window titles and availability can change after a game restarts. Reselect the ta
 
 *Figure S08. The desktop Change capture menu selects the capture target. The image-size limit is in the desktop's advanced capture settings; the full-screen Capture page also exposes that limit.*
 
-## Three capture actions
+## Translate another area just once
+
+Use **Translate selected area…** for a chapter title, menu, sign, or other text outside your usual dialogue region. The region picker opens immediately. Select the area with the mouse or controller, then confirm to capture it and start a translation. **Esc / B / Circle** cancels.
+
+Your normal capture region or window stays unchanged. The result appears in the Translator overlay and is replaced by the next translation. This action uses the same translation provider, model, and prompt, and leaves any queued captures untouched. A subsequent Quick or Detailed explanation uses this latest translation as its source.
+
+The button is on the desktop **Game Text** page and the Big Box **Game Text Translation** and **Capture** pages. To use it while playing, assign **Translate selected area…** under **Settings → Controls → Keyboard** or **Controller**. Both bindings start unassigned; JoyToKey can invoke the keyboard shortcut.
+
+## Capture actions
 
 | Action | What to use it for |
 | --- | --- |
 | Capture & Translate | Capture the current target and immediately request a translation |
+| Translate selected area… | Select a temporary region, then capture and translate it once without changing the normal target |
 | Make Capture | Save a capture and add it to the current in-memory batch, without making an AI request now |
 | Translate Captures | Send all captures in that batch together in one AI request, without taking a fresh capture |
 
 For multi-screen dialogue, use **Make Capture** while advancing through the relevant screens, then **Translate Captures**. A brief message reports how many shots are buffered. The batch is cleared when dispatched so repeated presses do not resend the old shots; an empty batch produces a “No buffered screenshots” message.
 
-This is a current-session batch, not an import of every image in the screenshot folder. Finish the batch before restarting or switching to **Capture & Translate**: the single-capture action translates only its new image and clears the pending batch as part of dispatch. If a provider request later fails, do not assume the batch is still queued just because its image files remain on disk.
+This is a current-session batch, not an import of every image in the screenshot folder. **Capture & Translate** and **Translate selected area…** send only their own new image and leave pending batch captures untouched. A batch stays queued if dispatch fails; after a request has been accepted, do not assume a later provider failure restores that batch. Finish a pending batch before restarting the app.
 
 Captures can remain on disk. Translation should not be treated as a secure-delete operation. The startup cleanup setting described below is separate from making a request.
 
