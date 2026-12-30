@@ -65,6 +65,14 @@ is running leaves the current request in progress. Quick requests allow up to tw
 minutes at the provider; Detailed requests retain their five-minute allowance.
 The interface allows another 45 seconds for startup and finishing the result.
 
+## Reasoning for explanations and Anki
+
+Each explanation has its own **Reasoning** setting, even when **Use detailed explanation model** is checked. Quick starts at **Low** for short answers during play. Detailed starts at **Medium** for closer study.
+
+Under **Anki reasoning**, **Example sentences** starts at **Low** and **Candidate reviews** starts at **Medium**. These settings apply to new requests. Changing them does not regenerate existing notes or ratings.
+
+In Big Box, both explanation rows have a **Reasoning** tile. Open the full **Explanation** page for the two Anki settings. See [Choose a reasoning level](04-game-text-translation.md#choose-a-reasoning-level) for the available options.
+
 ## Detailed and Quick in Big Box
 
 The dashboard header shows separate **Detailed explanation** and **Quick

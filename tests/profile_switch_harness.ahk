@@ -87,6 +87,19 @@ TestProfileSwitch() {
         DesktopAssert(TestSwitchState["dialogs"] = 0, "Clean/current-settings switch skips confirmation")
         DesktopAssert(IniRead(iniPath, "game_profiles", "active") = "Alternate profile", "Clean/current-settings switch applies")
     }
+    CPReasoningSet("translation", "high")
+    IniWrite(1, iniPath, "cfg", "performanceLogging")
+    DesktopAssert(GameProfileSave("Reasoning", false), "Save reasoning profile")
+    reasonPath := GameProfilePath("Reasoning")
+    DesktopAssert(!InStr(FileRead(reasonPath), "performanceLogging"), "Performance logging is global")
+    CPReasoningSet("translation", "low")
+    DesktopAssert(GameProfileHasUnsavedChanges("Reasoning"), "Reasoning changes mark the profile dirty")
+    DesktopAssert(GameProfileApply("Reasoning", false), "Apply reasoning profile")
+    DesktopAssert(CPDesktop["shot"]["reason_translation"].Text = "High" && CPReasoningValue("translation") = "high", "Reasoning updates UI and INI")
+    IniDelete(reasonPath, "reasoning")
+    CPReasoningSet("translation", "default")
+    DesktopAssert(!GameProfileHasUnsavedChanges("Reasoning"), "Legacy profiles ignore missing reasoning")
+    DesktopAssert(GameProfileApply("Reasoning", false) && CPReasoningValue("translation") = "default", "Legacy profiles preserve current choice")
     SetTimer(TestSwitchTimeout, 0)
 }
 

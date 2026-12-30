@@ -786,10 +786,12 @@ DesktopTestCaptureNavigation() {
             ; The arrow handlers and native D-pad share CPNavMove. The D-pad
             ; branch also exercises its real dispatcher, without sending input
             ; to the foreground app or triggering a capture/model request.
-            for navCase in [[shot["prompts"], "Down", btnCapPick],
+            for navCase in [[shot["prompts"], "Down", shot["reason_translation"]],
+                [shot["reason_translation"], "Down", btnCapPick],
+                [shot["reason_translation"], "Up", shot["prompts"]],
                 [btnCapPick, "Down", btnSTO], [btnSTO, "Up", btnCapPick],
                 [btnSTO, "Right", btnCapPick],
-                [btnCapPick, "Up", shot["prompts"]],
+                [btnCapPick, "Up", shot["reason_translation"]],
                 [btnST, "Right", btnTS], [btnTS, "Right", btnSTO],
                 [btnSTO, "Left", btnTS], [btnTS, "Left", btnST],
                 [btnST, "Down", shot["translateSelectedArea"]],
@@ -809,8 +811,11 @@ DesktopTestCaptureNavigation() {
             }
         }
         DesktopAssert(DllCall("user32\GetNextDlgTabItem", "ptr", ui.Hwnd,
-            "ptr", shot["prompts"].Hwnd, "int", 0, "ptr") = btnCapPick.Hwnd,
-            "Tab order from Manage to Change capture remains unchanged")
+            "ptr", shot["prompts"].Hwnd, "int", 0, "ptr") = shot["reason_translation"].Hwnd,
+            "Tab order from Manage reaches Reasoning")
+        DesktopAssert(DllCall("user32\GetNextDlgTabItem", "ptr", ui.Hwnd,
+            "ptr", shot["reason_translation"].Hwnd, "int", 0, "ptr") = btnCapPick.Hwnd,
+            "Tab order from Reasoning reaches Change capture")
         DesktopAssert(DllCall("user32\GetNextDlgTabItem", "ptr", ui.Hwnd,
             "ptr", btnSTO.Hwnd, "int", 0, "ptr") = shot["translateSelectedArea"].Hwnd,
             "Tab order includes the temporary capture action after normal captures")
@@ -824,7 +829,7 @@ DesktopTestCaptureNavigation() {
             else
                 btnCapPick.Visible := false
             try {
-                CPSetFocusHwnd(shot["prompts"].Hwnd)
+                CPSetFocusHwnd(shot["reason_translation"].Hwnd)
                 CPNavMove("Down")
                 DesktopAssert(CPFocusedHwnd() != btnCapPick.Hwnd, "Skip " state " Change capture target")
                 CPSetFocusHwnd(btnSTO.Hwnd)
@@ -1477,8 +1482,14 @@ DesktopTestExplanationPage() {
         DesktopAssert(DllCall("user32\GetNextDlgTabItem", "ptr", ui.Hwnd, "ptr", ddlEPr.Hwnd, "int", 0, "ptr") = expPage["prompts"].Hwnd,
             "Explanation prompt selector tabs directly to Manage")
         btnExplainNow.GetPos(&actionX, &actionY, &actionW)
+        expPage["quickGenerate"].GetPos(&quickX, &quickY, &quickW, &quickH)
         btnOpenStudyLibrary.GetPos(&libraryX, &libraryY)
-        DesktopAssert(libraryY = actionY && libraryX >= actionX + actionW + 12, "Explanation and Library actions do not overlap")
+        DesktopAssert(quickY = actionY && quickX >= actionX + actionW + 11, "Quick follows Detailed without overlap")
+        DesktopAssert((libraryY = quickY && libraryX >= quickX + quickW + 11)
+            || (libraryX = actionX && libraryY >= quickY + quickH + 11), "Library follows Quick or wraps below both buttons")
+        expPage["reason_example"].GetPos(&exampleX, &exampleY, &exampleW)
+        expPage["reason_evaluation"].GetPos(&reviewX, &reviewY)
+        DesktopAssert(exampleY = reviewY && exampleX + exampleW < reviewX, "Separate Anki reasoning controls fit")
         rect := DesktopRect(ddlEPr)
         Loop 3
             CPDesktopLayout(ui, 0, w, h)

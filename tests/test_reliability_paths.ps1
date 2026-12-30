@@ -25,8 +25,8 @@ foreach ($entry in @(
             $body = $body.Replace('Run(command, A_ScriptDir, "Hide", &pid)', 'TestExplainRun(command, A_ScriptDir, "Hide", &pid)')
         }
         if ($name -eq 'FlushTranslateCore') {
-            if (!$body.Contains('try Run(cmd, A_ScriptDir, "Hide", &__TranslationPid)')) { throw 'Translation launch boundary changed' }
-            $body = $body.Replace('try Run(cmd, A_ScriptDir, "Hide", &__TranslationPid)', 'try TestTranslateRun(cmd, A_ScriptDir, "Hide", &__TranslationPid)')
+            if (!$body.Contains('Run(cmd, A_ScriptDir, "Hide", &__TranslationPid)')) { throw 'Translation launch boundary changed' }
+            $body = $body.Replace('Run(cmd, A_ScriptDir, "Hide", &__TranslationPid)', 'TestTranslateRun(cmd, A_ScriptDir, "Hide", &__TranslationPid)')
         }
         $body = $body.Replace('ToolTip(', 'TestTip(')
         $generated += "`r`n" + $body

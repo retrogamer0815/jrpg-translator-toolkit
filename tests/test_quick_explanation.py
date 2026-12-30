@@ -33,7 +33,7 @@ sys.modules["openai"] = NS(OpenAI=client)
 enum = NS(HARM_CATEGORY_HARASSMENT=1, HARM_CATEGORY_HATE_SPEECH=2,
           HARM_CATEGORY_SEXUALLY_EXPLICIT=3, HARM_CATEGORY_DANGEROUS_CONTENT=4, OFF=0)
 types_stub = NS(HttpOptions=lambda **k:k, HttpRetryOptions=lambda **k:k,
-                GenerateContentConfig=lambda **k:k, SafetySetting=lambda **k:k,
+                GenerateContentConfig=lambda **k:k, ThinkingConfig=lambda **k:k, SafetySetting=lambda **k:k,
                 HarmCategory=enum, HarmBlockThreshold=enum,
                 Part=NS(from_text=lambda **k:k, from_bytes=lambda data, mime_type: {"data":data.hex(), "mime_type":mime_type}),
                 Content=lambda **k:k)
@@ -46,7 +46,7 @@ runpy.run_path(script, run_name="__main__")
 
 class QuickExplanation(unittest.TestCase):
     def run_explainer(self, root, *, quick, provider="openai", fail=False,
-                      source_paths_file=None, source_text_file=None, include_screenshots=False):
+                      source_paths_file=None, source_text_file=None, include_screenshots=False, model=None):
         (root / "driver.py").write_text(DRIVER, encoding="utf-8")
         (root / "source.txt").write_text("言葉が分かる。", encoding="utf-8")
         (root / "paths.txt").write_text("", encoding="utf-8")
@@ -62,6 +62,8 @@ class QuickExplanation(unittest.TestCase):
                    SAVE_EXPLAINS="1", SAVE_STUDY_LIBRARY="1", STUDY_LIBRARY_SCREENSHOTS="1" if include_screenshots else "0",
                    EXPLAIN_ERROR_FILE=str(root / "error.txt"), JRPG_REQUEST_ID="quick" if quick else "detailed",
                    JRPG_MODEL_TIMEOUT_SECONDS="15", FIXTURE_FAIL="1" if fail else "")
+        if model:
+            env.update(EXPLAIN_MODEL=model, GEMINI_EXPLAIN_MODEL=model)
         result = subprocess.run([sys.executable, "-B", str(root / "driver.py"),
                                  str(ROOT / "scripts/explainer.py"), *(["--quick-explanation"] if quick else [])],
                                 env=env, cwd=root, capture_output=True, timeout=15)
@@ -149,6 +151,22 @@ class QuickExplanation(unittest.TestCase):
                 self.assertTrue(filename and encoded)
                 self.assertGreater(size, 0)
                 self.assertEqual(dimensions, (8, 8))
+
+    def test_same_model_can_use_separate_reasoning_levels(self):
+        for provider, model in [("openai", "gpt-6-luna"), ("gemini", "gemini-3.5-flash-lite")]:
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "settings").mkdir()
+                (root / "settings/control.ini").write_text(
+                    "[reasoning]\nexplanation=high\nquick_explanation=fastest\n", encoding="utf-8-sig")
+                _, quick = self.run_explainer(root, quick=True, provider=provider, model=model)
+                _, detailed = self.run_explainer(root, quick=False, provider=provider, model=model)
+                if provider == "openai":
+                    self.assertEqual(quick["reasoning"], {"effort": "none"})
+                    self.assertEqual(detailed["reasoning"], {"effort": "high"})
+                else:
+                    self.assertEqual(quick["config"]["thinking_config"]["thinking_level"], "MINIMAL")
+                    self.assertEqual(detailed["config"]["thinking_config"]["thinking_level"], "HIGH")
 
     def test_quick_then_detailed_keep_prompt_timeout_and_archives_independent(self):
         for provider in ("openai", "gemini"):

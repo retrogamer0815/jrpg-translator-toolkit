@@ -2,6 +2,24 @@
 
 All notable changes to JRPG Translator are documented here.
 
+## 1.3.0 - 2026-12-30
+
+### Faster screenshot translation
+
+- The Translator overlay now keeps Python and the provider client ready between captures. In our Windows tests, this saved about a second of local processing per warm translation. Actual response times still depend on the model and network.
+- The same worker handles **Capture & Translate**, **Translate selected area…** and buffered screenshots. It reloads settings for each request and closes with the overlay.
+- If the worker cannot start, the overlay can still translate in a separate process. If a request times out or the worker stops mid-translation, the overlay reports the failure and lets you retry.
+
+### Reasoning controls
+
+- Choose a reasoning level separately for game text, Quick and Detailed explanations, Anki example sentences and Anki candidate reviews. These choices are available on desktop and in Big Box and can be saved in Profiles.
+- Game text starts at **Fastest**, Quick explanations and examples at **Low**, and Detailed explanations and candidate reviews at **Medium**. Choose **Model default** to let the provider decide.
+
+### Optional performance logging
+
+- Enable local CSV reports to compare capture time, provider time and total processing time. Translation rows distinguish first use, warm requests and separate processes.
+- Logging is off by default. See [Translation speed and performance logging](docs/manual/12-troubleshooting-and-advanced.md#translation-speed) for the settings and what the logs contain.
+
 ## 1.2.0 - 2026-12-04
 
 ### One-time region translation

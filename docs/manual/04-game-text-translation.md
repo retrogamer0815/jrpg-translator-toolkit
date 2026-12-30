@@ -6,6 +6,8 @@
 
 Choose a capture target, display the next line of dialogue, then use **Capture & Translate**. The application sends the captured image to the selected image-capable AI model and displays the result in the Translator overlay.
 
+The Translator prepares Python in the background when the overlay opens. The first translation may take longer, especially after switching providers. Later captures reuse the same process. See [Translation speed](12-troubleshooting-and-advanced.md#translation-speed) to compare timings or turn this off.
+
 The game does not need to provide selectable text. Image quality still matters: very small characters, stylized fonts, animation, overlapping effects, or a region that cuts off text can reduce accuracy.
 
 ![Game Text page showing provider, model, prompt, and the Capture & Translate, Make Capture, and Translate Captures actions](images/game-text-page.png)
@@ -17,8 +19,17 @@ The game does not need to provide selectable text. Image quality still matters: 
 - **Provider** chooses the service used for screenshot translation.
 - **Model** chooses the particular AI model for that service.
 - **Prompt** controls the instructions and expected output style.
+- **Reasoning** controls how much work a supported model can put into a translation.
 
 These selections are independent of the corresponding Explanation and Audio selections.
+
+### Choose a reasoning level
+
+Start with **Fastest** for dialogue. It asks for the lowest reasoning level the selected model supports. If a line is ambiguous or a menu is hard to read, try **Low**, **Medium**, or **High** and compare the result. More reasoning can take longer. A model may already use its lowest level by default.
+
+**Model default** lets the provider decide. JRPG Translator also uses the provider default for unrecognized models. If a provider explicitly rejects the reasoning option, the app tries once without that option.
+
+The same setting is available in **Big Box → Translation AI** and **Game Text Translation**. It applies to normal captures, multiple captures and **Translate selected area…**. You can [compare timings locally](12-troubleshooting-and-advanced.md#performance-logging).
 
 ### Manage models
 

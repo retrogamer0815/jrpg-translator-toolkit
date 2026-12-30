@@ -17,6 +17,10 @@ from pathlib import Path
 
 from dotenv import find_dotenv, load_dotenv
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from model_options import ModelRequest
+
 # This packaged runtime warning is informational and unrelated to generation
 # failures.  Suppress it here so a genuine API/model error remains readable.
 warnings.filterwarnings(
@@ -167,6 +171,17 @@ def normalize_result(value):
 
 
 def call_model(provider: str, model: str, prompt: str, *, request_kind: str = "example") -> str:
+    request = ModelRequest(request_kind, provider, model)
+    try:
+        text = _generate(provider, model, prompt, request_kind, request)
+    except Exception as exc:
+        request.finish(exc)
+        raise
+    request.finish(None if text else ValueError("Empty model response"))
+    return text
+
+
+def _generate(provider, model, prompt, request_kind, request):
     from model_job import gemini_http_options, model_timeout_seconds
     if provider == "gemini":
         try:
@@ -187,10 +202,10 @@ def call_model(provider: str, model: str, prompt: str, *, request_kind: str = "e
         # closed before generate_content begins on some google-genai versions.
         client = genai.Client(api_key=key, http_options=gemini_http_options(types, request_kind))
         try:
-            response = client.models.generate_content(
+            response = request.send(client.models.generate_content, types=types,
                 model=model,
                 contents=prompt,
-                config=types.GenerateContentConfig(
+                config=dict(
                     temperature=0.7,
                     response_mime_type="application/json",
                     safety_settings=safety_settings(types),
@@ -221,7 +236,7 @@ def call_model(provider: str, model: str, prompt: str, *, request_kind: str = "e
             raise RuntimeError("OpenAI API key missing.")
         client = OpenAI(api_key=key, timeout=model_timeout_seconds(request_kind), max_retries=0)
         try:
-            response = client.responses.create(model=model, input=prompt)
+            response = request.send(client.responses.create, model=model, input=prompt)
         finally:
             try:
                 client.close()

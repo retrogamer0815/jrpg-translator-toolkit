@@ -148,6 +148,8 @@ checking the editable card preview.
 ## Features
 
 - Game text translation from captures with OpenAI and Google Gemini vision models.
+- Faster repeat captures with a background Python worker that stays ready while the Translator overlay is open.
+- Separate reasoning controls for game text, Quick and Detailed explanations, Anki examples and candidate reviews on supported models.
 - Near-live audio translation using OpenAI Realtime Translate or Gemini Live
   Translate models, without a separate transcription step.
 - A dedicated Explainer for vocabulary, kanji readings, grammar, literal
@@ -213,11 +215,17 @@ diagnostic switches. Advanced users can edit these values in
 pythonExe=.\python\python.exe
 directModelOutput=0
 debugMode=0
+persistentTranslationWorker=1
+performanceLogging=0
 ```
 
 `pythonExe` accepts an absolute path or a path relative to the application
 folder. `directModelOutput` and `debugMode` use `0` for off and `1` for on; both
 default to off.
+
+The Translator keeps Python ready between captures by default. To compare
+timings, see [Translation speed and performance logging](docs/manual/12-troubleshooting-and-advanced.md#translation-speed).
+Performance logging is optional and saves a CSV on your computer.
 
 ## Translation Workflows
 
@@ -226,6 +234,9 @@ default to off.
 Use **Capture + Translate** for the fastest one-button workflow. You can also
 make one or more captures first and translate them together, which is useful
 when a sentence spans multiple dialogue boxes.
+
+For dialogue, start with [Fastest reasoning](docs/manual/04-game-text-translation.md#choose-a-reasoning-level).
+Try a higher level for a tricky line or choose **Model default** to let the provider decide.
 
 The Game Text prompt controls the requested output, so it can include a plain
 translation, the original Japanese, kanji readings, speaker names, or any other
@@ -541,6 +552,8 @@ are ignored by Git.
 | `bin/overlay.ahk` | Translator and Explainer overlay windows |
 | `bin/overlay.exe` | Compiled overlay included in release packages, not the source repository |
 | `scripts/screenshot_translator.py` | Screenshot vision translation and output formatting |
+| `scripts/translation_worker.py` | Reuses the Python runtime and provider clients across screenshot translations |
+| `scripts/model_options.py` | Per-task reasoning settings and optional performance reports |
 | `scripts/live_audio_translator.py` | Direct streaming audio translation |
 | `scripts/explainer.py` | Japanese-learning explanations |
 | `scripts/model_catalog.py` | Provider model discovery, filtering, sorting, and caching |

@@ -2,7 +2,7 @@
 #SingleInstance Off
 #Warn
 #NoTrayIcon
-;@Ahk2Exe-SetVersion 1.2.0.0
+;@Ahk2Exe-SetVersion 1.3.0.0
 ;@Ahk2Exe-SetName JRPG Translator
 ;@Ahk2Exe-SetDescription JRPG Translator
 ;@Ahk2Exe-SetCopyright Copyright (c) 2025 retrogamer0815
@@ -80,7 +80,7 @@ global CPBigBoxFocusFrame := Map("key", "", "rect", "", "thickness", 3, "parts",
 global CPBigBoxPaintButtons := Map()
 global CPBigBoxPaintRegistered := false
 global GameProfileLastError := ""
-global APP_VERSION := "1.2.0"
+global APP_VERSION := "1.3.0"
 global PROJECT_URL := "https://github.com/retrogamer0815/jrpg-translator-toolkit"
 global BUG_REPORT_URL := PROJECT_URL "/issues/new"
 global WRITTEN_GUIDE_URL := PROJECT_URL "/blob/main/docs/manual/README.md"
@@ -6190,10 +6190,10 @@ CPBigBoxExplanationOptions() {
 
 CPBigBoxExplanationGroups() {
     return [
-        ["DETAILED", ["ai_provider", "ai_model", "ai_detail", "explain_detailed"]],
-        ["QUICK", ["qai_provider", "qai_model", "qai_detail", "explain_quick"]],
+        ["DETAILED", ["ai_provider", "ai_model", "ai_detail", "reason_explanation", "explain_detailed"]],
+        ["QUICK", ["qai_provider", "qai_model", "qai_detail", "reason_quick_explanation", "explain_quick"]],
         ["DETAILED`nSAVING", ["exp_library", "exp_screenshots", "exp_plainText"]],
-        ["EXPLAINER`nSTARTUP", ["exp_openOnStartup", "exp_alwaysOnTop"]]
+        ["STARTUP /`nANKI", ["exp_openOnStartup", "exp_alwaysOnTop", "reason_example", "reason_evaluation"]]
     ]
 }
 
@@ -6210,11 +6210,11 @@ CPBigBoxSettingsGroups(page := "") {
     switch page = "" ? CPBigBoxCurrentPage : page {
         case "explanation": return CPBigBoxExplanationGroups()
         case "quickExplanation":
-            return [["DETAILED", ["ai_provider", "ai_model", "ai_detail"]],
-                ["QUICK", ["qai_provider", "qai_model", "qai_detail"]]]
+            return [["DETAILED", ["ai_provider", "ai_model", "ai_detail", "reason_explanation"]],
+                ["QUICK", ["qai_provider", "qai_model", "qai_detail", "reason_quick_explanation"]]]
         case "screenshot":
             return [
-                ["AI SETTINGS", ["ai_provider", "ai_model", "ai_detail"]],
+                ["AI SETTINGS", ["ai_provider", "ai_model", "ai_detail", "reason_translation"]],
                 ["FORMATTING /`nCAPTURE", ["shot_highlight", "shot_speakerColor", "capture_settings", "cap_temporary"]],
                 ["STARTUP", ["shot_openOnStartup", "shot_alwaysOnTop", "shot_clearOnStartup"]]
             ]
@@ -6414,7 +6414,9 @@ CPBigBoxUpdateSettingsHint(key := "") {
         : CPBigBoxCurrentPage = "audio"
             ? "Capture game audio from a Windows output device. New settings apply on the next audio start."
         : "Translate text captured from your game. AI, formatting, and startup changes are saved immediately."
-    if CPBigBoxExplanationPage() && (SubStr(key, 1, 4) = "qai_" || SubStr(key, 1, 8) = "explain_" || CPBigBoxCurrentPage = "quickExplanation")
+    if SubStr(key, 1, 7) = "reason_"
+        help := "Fastest uses the lowest supported reasoning level. Model default lets the provider decide."
+    else if CPBigBoxExplanationPage() && (SubStr(key, 1, 4) = "qai_" || SubStr(key, 1, 8) = "explain_" || CPBigBoxCurrentPage = "quickExplanation")
         help := CPBigBoxQuickAIHelp(key)
     else if SubStr(key, 1, 4) = "exp_"
         help := CPExplanationPreference(SubStr(key, 5))["help"]
@@ -6896,6 +6898,8 @@ CPBigBoxAIControl(domain, field) {
 }
 
 CPBigBoxAIFieldLabel(domain, field) {
+    if field = "reasoning"
+        return domain = "example" ? "Example reasoning" : domain = "evaluation" ? "Review reasoning" : "Reasoning"
     return field = "controlAction" ? "Action" : field = "overlayFont" ? "Font"
         : field = "glossaryProfile" ? GlossaryKindLabel(domain) " profile"
         : field = "glossaryEntry" ? GlossaryKindLabel(domain) " entry"
@@ -7249,6 +7253,25 @@ CPBigBoxAIListKeys() {
     return ["listChoice1", "listChoice2", "listChoice3", "listChoice4", "listChoice5"]
 }
 
+CPBigBoxOpenReasoning(task, *) {
+    global CPBigBoxAIChoice, CPBigBoxAINotice, CPBigBoxCurrentPage, CPBigBoxControls, iniPath
+    key := "reason_" task
+    if !CPBigBoxPageNavigationAllowed() || CPBigBoxAIChoiceActive() || !CPBigBoxControls[key].Enabled
+        return
+    CPBigBoxRememberPageFocus()
+    CPBigBoxAINotice := ""
+    labels := CPReasoningLabels()
+    selected := ArrayIndexOf(CPReasoningValues(), CPReasoningValue(task))
+    CPBigBoxAIChoice := Map("active", true, "domain", task, "field", "reasoning",
+        "options", labels, "index", selected, "value", labels[selected],
+        "page", CPBigBoxCurrentPage, "returnKey", key,
+        "profile", IniRead(iniPath, "game_profiles", "active", ""))
+    CPBigBoxStopPageAnimation()
+    CPBigBoxDashboardRelayoutAndUpdate()
+    CPBigBoxApplyPageVisibility()
+    CPBigBoxFocusAIChoice(selected)
+}
+
 CPBigBoxOpenAIChoice(field, domainOverride := "", *) {
     global CPBigBoxAIChoice, CPBigBoxAINotice, CPBigBoxCurrentPage, iniPath
     if !CPBigBoxPageNavigationAllowed() || CPBigBoxAIChoiceActive()
@@ -7423,6 +7446,23 @@ CPBigBoxCommitAIChoiceIndex(index) {
         return
     if CPBigBoxModelManageActive() {
         CPBigBoxCommitModelChoice(index)
+        return
+    }
+    if state["field"] = "reasoning" {
+        CPBigBoxAICommitting := true
+        try {
+            task := state["domain"]
+            if state["profile"] != IniRead(iniPath, "game_profiles", "active", "")
+                || state["value"] != CPReasoningLabels()[ArrayIndexOf(CPReasoningValues(), CPReasoningValue(task))]
+                CPBigBoxAINotice := "Settings changed. Choose the reasoning level again."
+            else
+                CPReasoningSet(task, CPReasoningValues()[index])
+        } catch {
+            CPBigBoxAINotice := "Could not save this reasoning level."
+        } finally {
+            CPBigBoxAICommitting := false
+            CPBigBoxCloseAIChoice()
+        }
         return
     }
     if state["field"] = "overlayFont" {
@@ -7619,6 +7659,10 @@ CPBigBoxUpdateAIContent() {
         return
     if CPBigBoxExplanationPage()
         CPBigBoxUpdateQuickAIContent()
+    for task in CPReasoningTasks() {
+        label := CPBigBoxAIFieldLabel(task, "reasoning")
+        CPBigBoxControls["reason_" task].Text := label "`n" CPReasoningLabels()[ArrayIndexOf(CPReasoningValues(), CPReasoningValue(task))]
+    }
     if domain != "" {
     for field in ["provider", "model", "detail"] {
         value := "Unavailable"
@@ -7655,7 +7699,9 @@ CPBigBoxUpdateAIContent() {
     CPBigBoxControls["pageHint"].Text := CPBigBoxPageDefinitions()[state["page"]][1]
         . " › " (domain = "quick_explanation" ? "Quick › " : domain = "explanation" ? "Detailed › " : "") CPBigBoxAIFieldLabel(domain, state["field"])
         . (CPBigBoxAIListActive() ? "     ·     Item " state["index"] " of " state["options"].Length : "")
-    CPBigBoxControls["modeBody"].Text := glossaryEntries
+    CPBigBoxControls["modeBody"].Text := state["field"] = "reasoning"
+        ? "Fastest uses the lowest supported level. Unrecognized models use their own default.`nA / Enter selects a level. B / Esc cancels."
+        : glossaryEntries
         ? "Choose an existing entry to edit, or add a new one.`nB / Esc returns without changing the terminology file."
         : "Current: " CPBigBoxShortText(state["value"] != "" ? state["value"] : "None", 95)
             . "`nA / Enter selects a value. B / Esc cancels without changing it."
@@ -7822,8 +7868,10 @@ CPBigBoxBuildPageNavigation() {
                 CPBigBoxNavigationRows.Push(row)
         }
     } else if CPBigBoxAIDomain() != "" {
-        CPBigBoxNavigationRows.Push([CPBigBoxControls["ai_provider"],
-            CPBigBoxControls["ai_model"], CPBigBoxControls["ai_detail"]])
+        row := [CPBigBoxControls["ai_provider"], CPBigBoxControls["ai_model"], CPBigBoxControls["ai_detail"]]
+        if CPBigBoxCurrentPage = "quickTranslation"
+            row.Push(CPBigBoxControls["reason_translation"])
+        CPBigBoxNavigationRows.Push(row)
     } else if CPBigBoxCurrentPage = "quickCapture" {
         CPBigBoxNavigationRows.Push([CPBigBoxControls["cap_region"], CPBigBoxControls["cap_window"], CPBigBoxControls["cap_max"], CPBigBoxControls["cap_temporary"]])
     } else if CPBigBoxCurrentPage = "captureLimit" {
@@ -8077,6 +8125,12 @@ CPBigBoxApplyPageVisibility() {
     CPBigBoxControls["capture_settings"].Visible := CPBigBoxCurrentPage = "screenshot" && !choosing
     CPBigBoxControls["capture_settings"].Enabled := CPBigBoxCurrentPage = "screenshot" && !choosing
     CPBigBoxUpdateAudioPower()
+    for task in CPReasoningTasks() {
+        active := !choosing && (task = "translation" ? CPBigBoxAIDomain() = "translation"
+            : (task = "example" || task = "evaluation") ? CPBigBoxCurrentPage = "explanation" : CPBigBoxExplanationPage())
+        CPBigBoxControls["reason_" task].Visible := active
+        CPBigBoxControls["reason_" task].Enabled := active
+    }
     for key in ["ai_provider", "ai_model", "ai_detail", "aiNote"] {
         CPBigBoxControls[key].Visible := isAI && !choosing
         CPBigBoxControls[key].Enabled := isAI && !choosing
@@ -8810,9 +8864,13 @@ CPBigBoxDashboardResize(bigBoxGui, minMax, width, height) {
     )
 
     cpAIWidth := Floor((cpPanelInnerW - cpTileGapX * 2) / 3)
-    for index, field in ["provider", "model", "detail"]
-        CPBigBoxControls["ai_" field].Move(cpPanelInnerX + (index - 1) * (cpAIWidth + cpTileGapX),
-            cpActionTop, cpAIWidth, cpTileH)
+    cpAIKeys := ["ai_provider", "ai_model", "ai_detail"]
+    if CPBigBoxCurrentPage = "quickTranslation"
+        cpAIKeys.Push("reason_translation")
+    cpAISettingW := Floor((cpPanelInnerW - cpTileGapX * (cpAIKeys.Length - 1)) / cpAIKeys.Length)
+    for index, key in cpAIKeys
+        CPBigBoxControls[key].Move(cpPanelInnerX + (index - 1) * (cpAISettingW + cpTileGapX),
+            cpActionTop, cpAISettingW, cpTileH)
     CPBigBoxControls["aiNote"].Move(cpPanelInnerX, cpActionTop + cpTileH + cpTileGapY,
         cpPanelInnerW, Max(36, cpGridBottom - cpActionTop - cpTileH - cpTileGapY))
     if CPBigBoxAIDomain() != "" || CPBigBoxCurrentPage = "quickCapture" || CPBigBoxOverlayTarget() != ""
@@ -8832,7 +8890,8 @@ CPBigBoxDashboardResize(bigBoxGui, minMax, width, height) {
         cpGroupH := Floor((cpGridBottom - cpActionTop - (cpGroupCount - 1) * cpGroupGap) / cpGroupCount)
         cpGroupLabelH := Min(cpGroupH, Max(28, Ceil(38 * cpDashDpiScale)))
         for groupIndex, group in CPBigBoxSettingsGroups() {
-            cpColumns := Max(3, group[2].Length)
+            ; Keep saving and startup toggles in the same D-pad columns.
+            cpColumns := Max(CPBigBoxCurrentPage = "explanation" ? 4 : 3, group[2].Length)
             cpGroupButtonW := Floor((cpPanelInnerW - cpGroupLabelW - cpGroupGap - (cpColumns - 1) * cpTileGapX) / cpColumns)
             cpGroupY := cpActionTop + (groupIndex - 1) * (cpGroupH + cpGroupGap)
             CPBigBoxControls["settingsGroup" groupIndex].Move(cpPanelInnerX,
@@ -9410,6 +9469,8 @@ CPBigBoxButtonKeys() {
         "ai_provider", "ai_model", "ai_detail", "qai_provider", "qai_model", "qai_detail",
         "explain_detailed", "explain_quick", "listChoice3", "capture_settings", "audio_power",
         "cap_region", "cap_window", "cap_max", "cap_temporary"]
+    for task in CPReasoningTasks()
+        keys.Push("reason_" task)
     for key in CPBigBoxCaptureLimitKeys()
         keys.Push(key)
     for key in CPBigBoxOverlayKeys()
@@ -9921,6 +9982,10 @@ CPBigBoxDashboardCreate() {
         CPBigBoxControls["explain_" kind] := cpGui.Add("Button", "x80 y350 w250 h80 Hidden",
             kind = "quick" ? "Quick explanation" : "Detailed explanation")
         CPBigBoxControls["explain_" kind].OnEvent("Click", CPBigBoxGenerateExplanation.Bind(kind))
+    }
+    for task in CPReasoningTasks() {
+        CPBigBoxControls["reason_" task] := cpGui.Add("Button", "x80 y350 w250 h80 Hidden", "")
+        CPBigBoxControls["reason_" task].OnEvent("Click", CPBigBoxOpenReasoning.Bind(task))
     }
     CPBigBoxControls["aiNote"] := cpGui.Add("Text", "x80 y440 w1120 h65 Center Hidden", "")
     for option in CPBigBoxExplanationOptions() {
@@ -11496,13 +11561,18 @@ CPDesktopNavigateCaptureRow(curHwnd, dir) {
     ; Prefer the semantic vertical path over horizontal overlap so both arrows
     ; and the D-pad reach it naturally in wide and stacked AI-settings layouts.
     promptManage := CPDesktop["shot"]["prompts"].Hwnd
+    reasoning := CPDesktop["shot"]["reason_translation"].Hwnd
     target := 0
     ; Right from the last capture action also stays in this card rather than
     ; jumping to the distant Profile selector in the header.
-    if (curHwnd = promptManage && dir = "Down") || (curHwnd = btnSTO.Hwnd && (dir = "Up" || dir = "Right"))
+    if curHwnd = promptManage && dir = "Down"
+        target := reasoning
+    else if curHwnd = reasoning && dir = "Up"
+        target := promptManage
+    else if (curHwnd = reasoning && dir = "Down") || (curHwnd = btnSTO.Hwnd && (dir = "Up" || dir = "Right"))
         target := btnCapPick.Hwnd
     else if curHwnd = btnCapPick.Hwnd && (dir = "Up" || dir = "Down")
-        target := dir = "Up" ? promptManage : btnSTO.Hwnd
+        target := dir = "Up" ? reasoning : btnSTO.Hwnd
     if !target || !CPHwndIsFocusable(curHwnd) || !CPHwndIsFocusable(target)
         return false
     CPSetFocusHwnd(target)
@@ -37154,6 +37224,48 @@ ListGameProfiles() {
     return out
 }
 
+CPReasoningTasks() {
+    return ["translation", "explanation", "quick_explanation", "example", "evaluation"]
+}
+
+CPReasoningLabels() {
+    return ["Model default", "Fastest", "Low", "Medium", "High"]
+}
+
+CPReasoningValues() {
+    return ["default", "fastest", "low", "medium", "high"]
+}
+
+CPReasoningDefault(task) {
+    return task = "translation" ? "fastest"
+        : (task = "quick_explanation" || task = "example") ? "low" : "medium"
+}
+
+CPReasoningValue(task) {
+    global iniPath
+    value := StrLower(Trim(IniRead(iniPath, "reasoning", task, "")))
+    return ArrayIndexOf(CPReasoningValues(), value) ? value : CPReasoningDefault(task)
+}
+
+CPReasoningSet(task, value) {
+    global iniPath
+    index := ArrayIndexOf(CPReasoningValues(), value)
+    if !index || !ArrayIndexOf(CPReasoningTasks(), task)
+        return
+    IniWriteRetry(value, iniPath, "reasoning", task)
+    page := CPDesktopPage(task = "translation" ? 1 : 4)
+    if IsObject(page) && page["controls"].Has("reason_" task)
+        page["controls"]["reason_" task].Choose(index)
+}
+
+CPReasoningChanged(task, ctrl, *) {
+    try CPReasoningSet(task, CPReasoningValues()[ctrl.Value])
+    catch {
+        ctrl.Choose(ArrayIndexOf(CPReasoningValues(), CPReasoningValue(task)))
+        MsgBox("Could not save this reasoning setting. Check that control.ini is writable.", "JRPG Translator")
+    }
+}
+
 GameProfileHasUnsavedChanges(name) {
     global iniPath, CPControllerDpadNavigationEnabled, useTerminologyOverrides
     global ddlPrompt, ddlEPr, ddlJPG, ddlENG
@@ -37197,6 +37309,8 @@ GameProfileHasUnsavedChanges(name) {
         ["explainer", "alwaysOnTop", chkTop_EW.Value ? 1 : 0],
         ["controls", "dpadNavigation", CPControllerDpadNavigationEnabled ? 1 : 0]
     ]
+    for task in CPReasoningTasks()
+        current.Push(["reasoning", task, CPReasoningValue(task)])
     missing := "__JRPG_PROFILE_VALUE_MISSING__"
     for spec in current {
         saved := IniRead(path, spec[1], spec[2], missing)
@@ -37291,6 +37405,8 @@ GameProfileSave(name, announce := true) {
         IniWriteRetry(chkName.Value ? 1 : 0, path, "screenshot", "colorSpeaker")
 
         IniWriteRetry(explainPromptName, path, "explanation", "promptProfile")
+        for task in CPReasoningTasks()
+            IniWriteRetry(CPReasoningValue(task), path, "reasoning", task)
         IniWriteRetry(
             StudyLibraryConfiguredName(), path, "study_library", "name"
         )
@@ -37577,6 +37693,8 @@ GameProfileApply(name, announce := true) {
     IniWriteRetry(chkTop_TW.Value, iniPath, "cfg", "winTop")
     IniWriteRetry(chkOpenEW.Value, iniPath, "cfg", "openExplainerOnLaunch")
     IniWriteRetry(chkTop_EW.Value, iniPath, "cfg_explainer", "winTop")
+    for task in CPReasoningTasks()
+        CPReasoningSet(task, StrLower(Trim(IniRead(path, "reasoning", task, ""))))
     IniWriteRetry(name, iniPath, "game_profiles", "active")
 
     ; The control panel also tracks the Explainer's outer bounds. Pause its
@@ -39642,6 +39760,30 @@ CPDesktopSetControlGroupVisible(controls, visible) {
 
 ; Game Text Translation is the first page to own its complete native control
 ; tree. Global aliases remain until shared/fullscreen behavior moves later.
+CPDesktopAddReasoning(page, task, label := "Reasoning") {
+    global ui, CPDesktop
+    key := "reason_" task
+    CPDesktopPageRegisterControl(page, key "Label", ui.AddText("x0 y0 w180 h24 Hidden", label), "panel")
+    ctrl := CPDesktopPageRegisterControl(page, key,
+        ui.AddDropDownList("x0 y0 w180 Hidden 0x210", CPReasoningLabels()), "panel")
+    ctrl.Choose(ArrayIndexOf(CPReasoningValues(), CPReasoningValue(task)))
+    ctrl.OnEvent("Change", CPReasoningChanged.Bind(task))
+    CPDesktop["combos"][ctrl.Hwnd] := Map("ctrl", ctrl, "height", SendMessage(0x0154, -1, 0, ctrl.Hwnd))
+    CPPrepareStudyCombo(ctrl.Hwnd)
+    if label = "Reasoning" {
+        hint := CPDesktopPageRegisterControl(page, key "Hint",
+            ui.AddText("x0 y0 w240 h22 Hidden", "Fastest uses the lowest level the model supports."), "panel")
+        CPRegisterMutedControl(hint)
+    }
+}
+
+CPDesktopPlaceReasoning(controls, task, x, y, width) {
+    key := "reason_" task
+    CPDesktopPlace(controls[key "Label"], x, y + 4, 92, 24)
+    CPDesktopPlace(controls[key], x + 96, y, 164, 30)
+    CPDesktopPlace(controls[key "Hint"], x + 276, y + 4, Max(1, width - 276), 24, width >= 660)
+}
+
 CPDesktopCreateScreenshotPage() {
     global ui, CPDesktop, iniPath, clearScreenshotsOnStartup, capMaxKB
     global imgProvider, imgModel, geminiImgModel, promptProfile
@@ -39692,6 +39834,7 @@ CPDesktopCreateScreenshotPage() {
         ui.AddDropDownList("x0 y0 w280 Hidden 0x210", promptProfiles), "panel")
     SetComboToExistingItem(ddlPrompt, promptProfiles, promptProfile)
 
+    CPDesktopAddReasoning(1, "translation")
     shot["models"] := CPDesktopPageRegisterControl(1, "models",
         ui.AddButton("x0 y0 w140 h30 Hidden", "Manage models..."), "panel")
     shot["models"].OnEvent("Click", CPDesktopModelMenu)
@@ -40095,7 +40238,9 @@ CPDesktopLayoutScreenshot(w) {
     right := x + contentW, columnGap := 20, wide := contentW >= 760
     CPDesktop["contentW"] := panelW
     aiY := CPDesktop["headerH"] + 96, aiH := wide ? 166 : 248
+    aiH += 46
     CPDesktopPlace(s["aiPanel"], panelX, aiY, panelW, aiH)
+    CPDesktopPlaceReasoning(s, "translation", x, aiY + aiH - 48, contentW)
     CPDesktopPlace(s["ai"], x, aiY + 18, contentW, 26)
     providerW := wide ? 140 : 172
     modelX := x + providerW + 16
@@ -40942,6 +41087,14 @@ CPDesktopCreateExplanationPage() {
     ddlEPr := CPDesktopPageRegisterControl(4, "promptChoice",
         ui.AddDropDownList("x0 y0 w280 Hidden 0x210", []), "panel")
 
+    CPDesktopAddReasoning(4, "explanation")
+    CPDesktopAddReasoning(4, "quick_explanation")
+    CPDesktopAddReasoning(4, "example", "Example sentences")
+    CPDesktopAddReasoning(4, "evaluation", "Candidate reviews")
+    ankiTitle := CPDesktopPageRegisterControl(4, "ankiReasoning",
+        ui.AddText("x0 y0 w200 h26 Hidden", "Anki reasoning"), "panel")
+    ankiTitle.SetFont("s13 Bold")
+
     for spec in [["models", "Manage models…", CPDesktopExplanationModelMenu],
         ["prompts", "Manage…", CPDesktopExplanationPromptMenu],
         ["startup", "Startup options", CPDesktopToggleExplanationStartup]] {
@@ -41055,7 +41208,9 @@ CPDesktopLayoutExplanation(w) {
     right := x + contentW, wide := contentW >= 760, scale := GetWindowDPI(ui.Hwnd) / 96
     CPDesktop["contentW"] := panelW
     aiY := CPDesktop["headerH"] + 96, aiH := wide ? 166 : 248
+    aiH += 46
     CPDesktopPlace(expPage["aiPanel"], panelX, aiY, panelW, aiH)
+    CPDesktopPlaceReasoning(expPage, "explanation", x, aiY + aiH - 48, contentW)
     CPDesktopPlace(expPage["ai"], x, aiY + 18, contentW, 26)
     providerW := wide ? 140 : 172, modelX := x + providerW + 16
     modelW := wide ? Floor((contentW - providerW - 32) * 0.43) : contentW - providerW - 16
@@ -41085,6 +41240,8 @@ CPDesktopLayoutExplanation(w) {
     CPDesktopPlace(expPage["quickPrompt"], x, rowY + 24, contentW - 116, 30)
     CPDesktopPlace(expPage["quickPrompts"], right - 100, rowY + 24, 100, 30)
     rowY += 66
+    CPDesktopPlaceReasoning(expPage, "quick_explanation", x, rowY, contentW)
+    rowY += 44
     expandedQuick := CPDesktop.Get("quickExplanationOptionsOpen", false)
     expPage["quickOptions"].Text := (expandedQuick ? "▾" : "▸") "  Model options"
     CPDesktopPlace(expPage["quickOptions"], x, rowY, 240, 28)
@@ -41125,6 +41282,16 @@ CPDesktopLayoutExplanation(w) {
         CPDesktopPlace(spec[1], x, rowY, contentW, 26)
         CPDesktopPlace(help, x + 24, rowY + 27, helpW, helpH)
         rowY += 27 + helpH + 12
+    }
+    CPDesktopPlace(expPage["ankiReasoning"], x, rowY + 4, contentW, 26)
+    rowY += 40
+    ankiW := contentW >= 400 ? Floor((contentW - 20) / 2) : contentW
+    for task in ["example", "evaluation"] {
+        ankiX := x + (task = "evaluation" && contentW >= 400 ? ankiW + 20 : 0)
+        CPDesktopPlace(expPage["reason_" task "Label"], ankiX, rowY, ankiW, 22)
+        CPDesktopPlace(expPage["reason_" task], ankiX, rowY + 24, ankiW, 30)
+        if task = "evaluation" || contentW < 400
+            rowY += 70
     }
     expanded := CPDesktop["explanationStartupOpen"]
     expPage["startup"].Text := (expanded ? "▾" : "▸") "  Startup options"
@@ -42470,17 +42637,17 @@ CPDesktopOrderTabStops() {
         pageStops := CPDesktop["organizeStops"]
     } else if tab.Value = 1 {
         model := StrLower(ddlProv.Text) = "gemini" ? ddlIMG_GM : ddlIMG
-        pageStops := [ddlProv, model, s["models"], ddlPrompt, s["prompts"], btnCapPick,
+        pageStops := [ddlProv, model, s["models"], ddlPrompt, s["prompts"], s["reason_translation"], btnCapPick,
             btnST, btnTS, btnSTO, s["translateSelectedArea"], s["multi"], chkGuess, chkName, s["advanced"], chkOpenTW, chkTop_TW, chkDel, eCapMax]
     } else if tab.Value = 2 {
         a := CPDesktop["audioPage"], model := StrLower(ddlAProv.Text) = "gemini" ? ddlA_GM : ddlTR
         pageStops := [ddlAProv, model, a["models"], ddlAudioTarget, ddlSpeaker, btnSpRef, btnAudioTest, a["troubleshoot"], a["power"]]
     } else if tab.Value = 4 {
         expPage := CPDesktop["explanationPage"], model := StrLower(ddlEProv.Text) = "gemini" ? ddlEGem : ddlEOpenAI
-        pageStops := [ddlEProv, model, expPage["models"], ddlEPr, expPage["prompts"],
-            expPage["quickPrompt"], expPage["quickPrompts"], expPage["quickOptions"], expPage["quickUseDetailed"],
+        pageStops := [ddlEProv, model, expPage["models"], ddlEPr, expPage["prompts"], expPage["reason_explanation"],
+            expPage["quickPrompt"], expPage["quickPrompts"], expPage["reason_quick_explanation"], expPage["quickOptions"], expPage["quickUseDetailed"],
             expPage["quickProvider"], expPage["quickGemini"], expPage["quickOpenAI"], btnExplainNow, expPage["quickGenerate"],
-            btnOpenStudyLibrary, saveLibraryChk, saveLibraryScreenshotsChk, saveExplChk, expPage["startup"], chkOpenEW, chkTop_EW]
+            btnOpenStudyLibrary, saveLibraryChk, saveLibraryScreenshotsChk, saveExplChk, expPage["reason_example"], expPage["reason_evaluation"], expPage["startup"], chkOpenEW, chkTop_EW]
     } else {
         overlayPage := CPDesktop["overlayPages"][tab.Value], bindings := CPDesktopOverlayBindings(tab.Value)
         pageStops := [overlayPage["translator"], overlayPage["explainer"], bindings["opacity"], overlayPage["bg"], overlayPage["txt"]]

@@ -6,6 +6,7 @@ global envPath := A_ScriptDir "\synthetic-api.env", envSavedOpenAI := "old", env
 global eOpenAI := {Value: "synthetic-new"}, eGemini := {Value: "synthetic-gemini"}, cbApiInApp := {Value: 1}
 global ShotBuf := [], pythonExe := A_ScriptFullPath, translatorPy := A_ScriptFullPath, explainScript := A_ScriptFullPath
 global ControlIni := A_ScriptDir "\synthetic-control.ini", iniPath := ControlIni
+global __CapPickBusy := false
 global __TranslationPid := 0, __TranslationRequestId := "", __TranslationStartedAt := 0, __TranslationExitedAt := 0
 global keysConfigured := true, tip := "", debugMode := false, explainsDir := A_ScriptDir, studyLibraryDir := A_ScriptDir, overlayDir := A_ScriptDir
 global explainProvider := "openai", explainOpenAIModel := "fixture", explainGeminiModel := "fixture", ddlEPr := {Text: "fixture"}
@@ -40,7 +41,7 @@ try {
         pythonExe := rejection = "missing-python" ? A_ScriptDir "\missing.exe" : A_ScriptFullPath
         translatorPy := rejection = "missing-script" ? A_ScriptDir "\missing.py" : A_ScriptFullPath
         keysConfigured := rejection != "missing-key"
-        __TranslationPid := rejection = "busy" ? DllCall("GetCurrentProcessId", "uint") : 0
+        __TranslationRequestId := rejection = "busy" ? "busy-job" : ""
         ShotBuf := ["one.png", "two.png"]
         FlushBufferedScreenshots()
         Check(ShotBuf.Length = 2 && ShotBuf[1] = "one.png", rejection " retains queued captures")
@@ -50,8 +51,9 @@ try {
     FlushBufferedScreenshots()
     Check(ShotBuf.Length = 1 && ShotBuf[1] = "new.png", "Accepted snapshot preserves later captures")
     Check(tip = "Sent 2 screenshot(s).", "Accepted request reports sent")
-    mode := "", __TranslationPid := 0
-    Check(flushTranslate(["oneshot.png"]), "One-shot accepted")
+    mode := "", __TranslationPid := 0, __TranslationRequestId := ""
+    Check(flushTranslate(["oneshot.png"], 32, "selected_area"), "One-shot accepted")
+    Check(EnvGet("JRPG_CAPTURE_MS") = "32" && EnvGet("JRPG_CAPTURE_SOURCE") = "selected_area", "One-off capture timing passed to translator")
     Check(ShotBuf.Length = 1 && ShotBuf[1] = "new.png", "One-shot does not discard buffered captures")
     ShotBuf := ["one.png", "one.png", "two.png"]
     RemoveAcceptedCaptures(["one.png"])
@@ -199,6 +201,7 @@ TestReplaceApiEnvFile(temporary, destination) {
         SaveApiEnv()
     CPReplaceApiEnvFile(temporary, destination)
 }
+TryTranslationWorker(*) => false
 TestTranslateRun(cmd, directory, flags, &processId) {
     global mode, ShotBuf, launches
     launches += 1

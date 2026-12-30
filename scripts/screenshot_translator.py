@@ -32,7 +32,6 @@ Environment:
 """
 
 # --- Imports must come before using os.environ ---
-import io
 import os
 import re
 import sys
@@ -44,38 +43,43 @@ import tempfile
 import unicodedata
 from typing import List, Tuple
 
+_STARTED = time.perf_counter()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from model_options import ModelRequest
+
 # --- .env bootstrap: prefer SETTINGS_DIR\.env, then Settings\.env, then root (BOM-safe) ---
-try:
-    from dotenv import load_dotenv, find_dotenv
-    from pathlib import Path
+def load_settings_env():
+    try:
+        from dotenv import load_dotenv, find_dotenv
+        from pathlib import Path
 
-    # Project root = parent of /scripts
-    _ROOT = Path(__file__).resolve().parents[1]
+        # Project root = parent of /scripts
+        _ROOT = Path(__file__).resolve().parents[1]
 
-    # 1) If Control Panel exports SETTINGS_DIR, prefer that
-    _SETTINGS_DIR = (os.environ.get("SETTINGS_DIR", "") or "").strip()
-    _ENV_FROM_SETTINGS_DIR = (Path(_SETTINGS_DIR) / ".env") if _SETTINGS_DIR else None
+        # 1) If Control Panel exports SETTINGS_DIR, prefer that
+        _SETTINGS_DIR = (os.environ.get("SETTINGS_DIR", "") or "").strip()
+        _ENV_FROM_SETTINGS_DIR = (Path(_SETTINGS_DIR) / ".env") if _SETTINGS_DIR else None
 
-    # 2) Fallbacks
-    _ENV_SETTINGS = _ROOT / "Settings" / ".env"
-    _ENV_ROOT = _ROOT / ".env"
+        # 2) Fallbacks
+        _ENV_SETTINGS = _ROOT / "Settings" / ".env"
+        _ENV_ROOT = _ROOT / ".env"
 
-    # Try in priority order
-    for _p in (
-        _ENV_FROM_SETTINGS_DIR if _ENV_FROM_SETTINGS_DIR and _ENV_FROM_SETTINGS_DIR.exists() else None,
-        _ENV_SETTINGS if _ENV_SETTINGS.exists() else None,
-        _ENV_ROOT if _ENV_ROOT.exists() else None,
-    ):
-        if _p:
-            load_dotenv(_p, override=False, encoding="utf-8-sig")
-            break
-    else:
-        # Last resort: search from current working dir
-        p = find_dotenv(usecwd=True)
-        if p:
-            load_dotenv(p, override=False, encoding="utf-8-sig")
-except Exception:
-    pass
+        # Try in priority order
+        for _p in (
+            _ENV_FROM_SETTINGS_DIR if _ENV_FROM_SETTINGS_DIR and _ENV_FROM_SETTINGS_DIR.exists() else None,
+            _ENV_SETTINGS if _ENV_SETTINGS.exists() else None,
+            _ENV_ROOT if _ENV_ROOT.exists() else None,
+        ):
+            if _p:
+                load_dotenv(_p, override=False, encoding="utf-8-sig")
+                break
+        else:
+            # Last resort: search from current working dir
+            p = find_dotenv(usecwd=True)
+            if p:
+                load_dotenv(p, override=False, encoding="utf-8-sig")
+    except Exception:
+        pass
 
 
 def _get_key(*names, file_var=None):
@@ -109,11 +113,6 @@ LAST_SRC_DIR = os.path.join(OVERLAY_DIR, "last_source_images")
 OCR_TXT = os.path.join(OVERLAY_DIR, "ocr.txt")
 OCR_DONE = os.path.join(OVERLAY_DIR, "ocr.done")
 os.makedirs(OVERLAY_DIR, exist_ok=True)
-
-MODEL_TIMEOUT_SECONDS = max(
-    15.0,
-    min(180.0, float(os.environ.get("JRPG_MODEL_TIMEOUT_SECONDS", "75"))),
-)
 
 
 def atomic_write_text(path: str, text: str):
@@ -181,177 +180,156 @@ def friendly_provider_error(provider_name: str, exc: Exception, action: str = "t
     return f"{heading}\n\n{guidance}"
 
 
-# ---- Post-processing mode -----------------------------------------------------
-# "tt" (default): enforce Transcript/Translation and normalize headers
-# "translation": return only the Translation block (no headings)
-# "none": return raw model text (no headings, no normalization)
-POSTPROC_MODE = (
-    os.environ.get("POSTPROC_MODE")
-    or os.environ.get("SHOT_POSTPROC")
-    or "tt"
-).strip().lower()
+class ProviderClients:
+    """One reusable client per provider. Never share messages or results."""
 
-# ---- Console UTF-8 on Windows -------------------------------------------------
-sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
+    def __init__(self):
+        self._clients = {}
 
-# ---- Provider selection -------------------------------------------------------
-PROVIDER = os.environ.get("PROVIDER", "openai").strip().lower()
+    def _discard(self, provider):
+        entry = self._clients.pop(provider, None)
+        if entry:
+            try:
+                entry[1].close()
+            except Exception:
+                pass
 
-# ---- OpenAI (optional) --------------------------------------------------------
-_openai_client = None
-if PROVIDER == "openai":
-    try:
-        from openai import OpenAI
-    except Exception as e:
-        atomic_write_text(OCR_TXT, friendly_provider_error("OpenAI", e))
-        signal_ocr_completion(friendly_provider_error("OpenAI", e))
-        print(f"OpenAI import failed: {e}", file=sys.stderr)
-        sys.exit(1)
+    def close(self):
+        for provider in list(self._clients):
+            self._discard(provider)
 
-    OPENAI_API_KEY = _get_key(
-        "OPENAI_API_KEY", "OPENAI_LOCAL_KEY", "OPENAI_API_KEY_LOCAL", "OPENAI_KEY",
-        file_var="OPENAI_API_KEY_FILE",
-    )
-    if not OPENAI_API_KEY:
-        atomic_write_text(
-            OCR_TXT,
-            "OpenAI API key missing.\n\n"
-            "Add it in the API Keys tab, or set OPENAI_API_KEY in Windows "
-            "Environment Variables and restart JRPG Translator.",
-        )
-        signal_ocr_completion("OpenAI API key missing. Check Settings > API keys.")
-        print("Missing OPENAI_API_KEY (or *_LOCAL / _FILE).", file=sys.stderr)
-        sys.exit(1)
+    def get(self, provider, *, prepare=False):
+        timeout = max(15.0, min(180.0, float(os.getenv("JRPG_MODEL_TIMEOUT_SECONDS", "75"))))
+        if provider == "gemini":
+            key = _get_key(
+                "GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_LOCAL_KEY", "GOOGLE_LOCAL_KEY",
+                file_var="GEMINI_API_KEY_FILE",
+            )
+        elif provider == "openai":
+            key = _get_key(
+                "OPENAI_API_KEY", "OPENAI_LOCAL_KEY", "OPENAI_API_KEY_LOCAL", "OPENAI_KEY",
+                file_var="OPENAI_API_KEY_FILE",
+            )
+        else:
+            raise ValueError("Unknown translation provider")
 
-    MODEL_NAME = os.environ.get("MODEL_NAME", "gpt-4o")
-    _openai_client = OpenAI(
-        api_key=OPENAI_API_KEY,
-        timeout=MODEL_TIMEOUT_SECONDS,
-        max_retries=0,
-    )
+        # Some connection options are read by the SDK only at construction.
+        options = tuple(os.getenv(k) for k in (
+            "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID",
+            "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI",
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        ))
+        config = (key, timeout, options)
+        cached = self._clients.get(provider)
+        if cached and cached[0] == config:
+            if cached[2]:
+                self._clients[provider] = (config, cached[1], False)
+            return cached[1], not cached[2]  # First use still includes lazy SDK work.
+        self._discard(provider)
+        if not key:
+            raise ValueError("API key missing. Check Settings > API keys.")
 
-# ---- Gemini (optional) --------------------------------------------------------
-_gemini_client = None
-if PROVIDER == "gemini":
-    try:
-        from google import genai
-        from google.genai import types
-    except Exception as e:
-        atomic_write_text(OCR_TXT, friendly_provider_error("Gemini", e))
-        signal_ocr_completion(friendly_provider_error("Gemini", e))
-        print("Missing google-genai package. Install with: python -m pip install -U google-genai", file=sys.stderr)
-        print(f"Import error: {e}", file=sys.stderr)
-        sys.exit(1)
+        if provider == "openai":
+            from openai import OpenAI
+            client = OpenAI(api_key=key, timeout=timeout, max_retries=0)
+        else:
+            from google import genai
+            from google.genai import types
+            try:
+                client = genai.Client(
+                    api_key=key,
+                    http_options=types.HttpOptions(timeout=int(timeout * 1000),
+                                                   retry_options=types.HttpRetryOptions(attempts=1)),
+                )
+            except TypeError:
+                # Older google-genai packages still have the overlay watchdog.
+                client = genai.Client(api_key=key)
+        self._clients[provider] = (config, client, prepare)
+        return client, False
 
-    GEMINI_API_KEY = _get_key(
-        "GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_LOCAL_KEY", "GOOGLE_LOCAL_KEY",
-        file_var="GEMINI_API_KEY_FILE",
-    )
-    if not GEMINI_API_KEY:
-        atomic_write_text(
-            OCR_TXT,
-            "Gemini API key missing.\n\n"
-            "Add it in the API Keys tab, or set GEMINI_API_KEY (or "
-            "GOOGLE_API_KEY) in Windows Environment Variables and restart "
-            "JRPG Translator.",
-        )
-        signal_ocr_completion("Gemini API key missing. Check Settings > API keys.")
-        print("Missing GEMINI_API_KEY/GOOGLE_API_KEY (or *_LOCAL / _FILE).", file=sys.stderr)
-        sys.exit(1)
-
-    GEMINI_MODEL_NAME = os.environ.get("GEMINI_MODEL_NAME", "gemini-2.5-flash").strip()
-    try:
-        _gemini_client = genai.Client(
-            api_key=GEMINI_API_KEY,
-            http_options=types.HttpOptions(timeout=int(MODEL_TIMEOUT_SECONDS * 1000),
-                                           retry_options=types.HttpRetryOptions(attempts=1)),
-        )
-    except TypeError:
-        # Compatibility fallback for an older google-genai package. The AHK
-        # process watchdog still enforces the overall request deadline.
-        _gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 
 # ---- Common paths -------------------------------------------------------------
 SCRIPT_DIR = os.path.dirname(__file__)
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)  # one level up from /scripts
 
-# 1) If env vars are set, they win. If not, leave as None for profile resolution.
-JP2EN_GLOSSARY_PATH = (os.environ.get("JP2EN_GLOSSARY_PATH", "").strip() or None)
-EN2EN_GLOSSARY_PATH = (os.environ.get("EN2EN_GLOSSARY_PATH", "").strip() or None)
-USE_TERMINOLOGY_OVERRIDES = (
-    os.environ.get("USE_TERMINOLOGY_OVERRIDES", "1").strip().lower()
-    not in {"0", "false", "no", "off"}
-)
+def glossary_settings():
+    # 1) If env vars are set, they win. If not, leave as None for profile resolution.
+    JP2EN_GLOSSARY_PATH = (os.environ.get("JP2EN_GLOSSARY_PATH", "").strip() or None)
+    EN2EN_GLOSSARY_PATH = (os.environ.get("EN2EN_GLOSSARY_PATH", "").strip() or None)
+    USE_TERMINOLOGY_OVERRIDES = (
+        os.environ.get("USE_TERMINOLOGY_OVERRIDES", "1").strip().lower()
+        not in {"0", "false", "no", "off"}
+    )
 
-# 2) Always refresh the enable/disable policy from the Control Panel INI.
-#    Glossary paths may be exported by an already-running overlay, but its
-#    inherited environment cannot reflect a toggle changed after it launched.
-try:
-    import configparser
+    # 2) Always refresh the enable/disable policy from the Control Panel INI.
+    #    Glossary paths may be exported by an already-running overlay, but its
+    #    inherited environment cannot reflect a toggle changed after it launched.
+    try:
+        import configparser
 
-    def _find_settings_ini(base_dir: str):
-        env_settings_dir = os.environ.get("SETTINGS_DIR", "").strip()
-        cands = []
-        if env_settings_dir:
+        def _find_settings_ini(base_dir: str):
+            env_settings_dir = os.environ.get("SETTINGS_DIR", "").strip()
+            cands = []
+            if env_settings_dir:
+                cands.extend([
+                    os.path.join(env_settings_dir, "control.ini"),
+                    os.path.join(env_settings_dir, "config.ini"),
+                ])
             cands.extend([
-                os.path.join(env_settings_dir, "control.ini"),
-                os.path.join(env_settings_dir, "config.ini"),
+                os.path.join(base_dir, "Settings", "control.ini"),
+                os.path.join(os.path.dirname(base_dir), "Settings", "control.ini"),
+                os.path.join(base_dir, "Settings", "config.ini"),
+                os.path.join(os.path.dirname(base_dir), "Settings", "config.ini"),
             ])
-        cands.extend([
-            os.path.join(base_dir, "Settings", "control.ini"),
-            os.path.join(os.path.dirname(base_dir), "Settings", "control.ini"),
-            os.path.join(base_dir, "Settings", "config.ini"),
-            os.path.join(os.path.dirname(base_dir), "Settings", "config.ini"),
-        ])
-        for p in cands:
-            if os.path.isfile(p):
-                return p
-        return None
+            for p in cands:
+                if os.path.isfile(p):
+                    return p
+            return None
 
-    cfg_path = _find_settings_ini(SCRIPT_DIR)
-    prof_jp = prof_en = "default"
+        cfg_path = _find_settings_ini(SCRIPT_DIR)
+        prof_jp = prof_en = "default"
 
-    def _read_profiles_from_ini(_path: str):
-        encs = ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "cp1252", "cp932"]
-        for enc in encs:
-            try:
-                cfg = configparser.ConfigParser()
-                with open(_path, "r", encoding=enc) as fh:
-                    cfg.read_file(fh)
-                jp = (cfg.get("cfg", "jp2enGlossaryProfile", fallback="default").strip() or "default")
-                en = (cfg.get("cfg", "en2enGlossaryProfile", fallback="default").strip() or "default")
-                enabled = cfg.getboolean(
-                    "cfg", "useTerminologyOverrides", fallback=True
-                )
-                return jp, en, enabled
-            except Exception:
-                continue
-        return "default", "default", USE_TERMINOLOGY_OVERRIDES
+        def _read_profiles_from_ini(_path: str):
+            encs = ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "cp1252", "cp932"]
+            for enc in encs:
+                try:
+                    cfg = configparser.ConfigParser()
+                    with open(_path, "r", encoding=enc) as fh:
+                        cfg.read_file(fh)
+                    jp = (cfg.get("cfg", "jp2enGlossaryProfile", fallback="default").strip() or "default")
+                    en = (cfg.get("cfg", "en2enGlossaryProfile", fallback="default").strip() or "default")
+                    enabled = cfg.getboolean(
+                        "cfg", "useTerminologyOverrides", fallback=True
+                    )
+                    return jp, en, enabled
+                except Exception:
+                    continue
+            return "default", "default", USE_TERMINOLOGY_OVERRIDES
 
-    if cfg_path:
-        prof_jp, prof_en, USE_TERMINOLOGY_OVERRIDES = _read_profiles_from_ini(cfg_path)
+        if cfg_path:
+            prof_jp, prof_en, USE_TERMINOLOGY_OVERRIDES = _read_profiles_from_ini(cfg_path)
 
-    if JP2EN_GLOSSARY_PATH is None or EN2EN_GLOSSARY_PATH is None:
-        # Prefer Control Panel's exported SETTINGS_DIR if present; otherwise fall back
-        env_settings_dir = (os.environ.get("SETTINGS_DIR", "").strip() or None)
-        if env_settings_dir:
-            settings_dir = env_settings_dir
-        else:
-            settings_dir = os.path.dirname(cfg_path) if cfg_path else os.path.join(PROJECT_ROOT, "Settings")
+        if JP2EN_GLOSSARY_PATH is None or EN2EN_GLOSSARY_PATH is None:
+            # Prefer Control Panel's exported SETTINGS_DIR if present; otherwise fall back
+            env_settings_dir = (os.environ.get("SETTINGS_DIR", "").strip() or None)
+            if env_settings_dir:
+                settings_dir = env_settings_dir
+            else:
+                settings_dir = os.path.dirname(cfg_path) if cfg_path else os.path.join(PROJECT_ROOT, "Settings")
 
-        gloss_base = os.path.join(settings_dir, "glossaries")
+            gloss_base = os.path.join(settings_dir, "glossaries")
 
-        cand_jp = os.path.join(gloss_base, prof_jp, "jp2en.txt")
-        cand_en = os.path.join(gloss_base, prof_en, "en2en.txt")
+            cand_jp = os.path.join(gloss_base, prof_jp, "jp2en.txt")
+            cand_en = os.path.join(gloss_base, prof_en, "en2en.txt")
 
-        if JP2EN_GLOSSARY_PATH is None:
-            JP2EN_GLOSSARY_PATH = cand_jp
-        if EN2EN_GLOSSARY_PATH is None:
-            EN2EN_GLOSSARY_PATH = cand_en
-except Exception:
-    # Never break translation if INI/path handling fails
-    pass
+            if JP2EN_GLOSSARY_PATH is None:
+                JP2EN_GLOSSARY_PATH = cand_jp
+            if EN2EN_GLOSSARY_PATH is None:
+                EN2EN_GLOSSARY_PATH = cand_en
+    except Exception:
+        # Never break translation if INI/path handling fails
+        pass
+    return JP2EN_GLOSSARY_PATH, EN2EN_GLOSSARY_PATH, USE_TERMINOLOGY_OVERRIDES
 
 
 # ==============================================================================
@@ -1124,9 +1102,9 @@ def repair_conflicting_speaker_header(
 # ==============================================================================
 
 def openai_model_uses_default_temperature(model_name: str) -> bool:
-    """Newer GPT-5.x models reject non-default temperature values."""
+    """Avoid a rejected temperature parameter on reasoning models."""
     m = (model_name or "").strip().lower()
-    return m.startswith(("gpt-5.5", "gpt-5.6"))
+    return m.startswith(("gpt-5", "gpt-6"))
 
 
 def openai_temperature_error(exc: Exception) -> bool:
@@ -1134,7 +1112,7 @@ def openai_temperature_error(exc: Exception) -> bool:
     return "temperature" in msg and ("default" in msg or "unsupported" in msg or "not supported" in msg)
 
 
-def call_openai(image_paths: List[str], jp2en: List[Tuple[str, str]]) -> str:
+def call_openai(image_paths: List[str], jp2en: List[Tuple[str, str]], request, client) -> str:
     messages = make_messages_for_openai(image_paths, jp2en)
     model_name = os.environ.get("MODEL_NAME", "gpt-4o")
     kwargs = {
@@ -1145,11 +1123,12 @@ def call_openai(image_paths: List[str], jp2en: List[Tuple[str, str]]) -> str:
         kwargs["temperature"] = 0
 
     try:
-        resp = _openai_client.chat.completions.create(**kwargs)
+        resp = request.send(client.chat.completions.create, chat=True, **kwargs)
     except Exception as exc:
         if "temperature" in kwargs and openai_temperature_error(exc):
             kwargs.pop("temperature", None)
-            resp = _openai_client.chat.completions.create(**kwargs)
+            request.retries.append("temperature_rejected")
+            resp = request.send(client.chat.completions.create, chat=True, **kwargs)
         else:
             raise
     return resp.choices[0].message.content or ""
@@ -1171,7 +1150,7 @@ def gemini_safety_settings(types):
     ]
 
 
-def call_gemini(image_paths: List[str], jp2en: List[Tuple[str, str]]) -> str:
+def call_gemini(image_paths: List[str], jp2en: List[Tuple[str, str]], request, client) -> str:
     from google.genai import types
 
     glossary_block = build_jp2en_prompt(jp2en)
@@ -1196,10 +1175,10 @@ def call_gemini(image_paths: List[str], jp2en: List[Tuple[str, str]]) -> str:
         )
     ]
 
-    resp = _gemini_client.models.generate_content(
+    resp = request.send(client.models.generate_content, types=types,
         model=model_name,
         contents=contents,
-        config=types.GenerateContentConfig(
+        config=dict(
             system_instruction=sys_prompt,
             temperature=0,
             safety_settings=gemini_safety_settings(types),
@@ -1243,10 +1222,11 @@ def call_gemini(image_paths: List[str], jp2en: List[Tuple[str, str]]) -> str:
 def call_translation_provider(
     image_paths: List[str],
     jp2en: List[Tuple[str, str]],
+    request, client,
 ) -> str:
-    if PROVIDER == "gemini":
-        return call_gemini(image_paths, jp2en)
-    return call_openai(image_paths, jp2en)
+    if request.provider == "gemini":
+        return call_gemini(image_paths, jp2en, request, client)
+    return call_openai(image_paths, jp2en, request, client)
 
 
 # ==============================================================================
@@ -1255,8 +1235,8 @@ def call_translation_provider(
 
 def translate_images(paths: List[str],
                      jp2en: List[Tuple[str, str]],
-                     en2en: List[Tuple[str, str]]) -> str:
-    raw = call_translation_provider(paths, jp2en)
+                     en2en: List[Tuple[str, str]], request, client) -> str:
+    raw = call_translation_provider(paths, jp2en, request, client)
 
     out = strip_code_fences(raw)
     corrective_retry_used = False
@@ -1270,7 +1250,8 @@ def translate_images(paths: List[str],
         filtered_jp2en = filter_jp2en_for_transcript(jp2en, first_jp_block)
 
         try:
-            retry_raw = call_translation_provider(paths, filtered_jp2en)
+            request.retries.append("speaker")
+            retry_raw = call_translation_provider(paths, filtered_jp2en, request, client)
             retry_out = strip_code_fences(retry_raw)
             retry_jp_name, retry_target_name = speaker_names_from_output(retry_out)
             # Validate against the entries actually sent on the retry. If a removed
@@ -1314,7 +1295,8 @@ def translate_images(paths: List[str],
                 jp2en, first_jp_block
             )
             try:
-                retry_raw = call_translation_provider(paths, filtered_jp2en)
+                request.retries.append("glossary")
+                retry_raw = call_translation_provider(paths, filtered_jp2en, request, client)
                 retry_out = strip_code_fences(retry_raw)
                 retry_suspicion = glossary_output_suspicion_score(
                     retry_out, filtered_jp2en
@@ -1340,10 +1322,15 @@ def translate_images(paths: List[str],
     except Exception:
         pass
 
-    if POSTPROC_MODE == "none":
+    postproc_mode = (
+        os.environ.get("POSTPROC_MODE")
+        or os.environ.get("SHOT_POSTPROC")
+        or "tt"
+    ).strip().lower()
+    if postproc_mode == "none":
         return out.replace("\r\n", "\n").strip()
 
-    if POSTPROC_MODE in ("translation", "en-only", "en"):
+    if postproc_mode in ("translation", "en-only", "en"):
         en_block = extract_translation_output(out)
         if en2en:
             en_block = apply_en_glossary(en_block, en2en)
@@ -1372,37 +1359,47 @@ def translate_images(paths: List[str],
 # CLI
 # ==============================================================================
 
-def main() -> None:
-    if len(sys.argv) < 2:
-        message = (
-            "Translation could not start.\n\n"
-            "No source screenshot was supplied. Capture the game region again and retry."
-        )
-        try:
-            atomic_write_text(OCR_TXT, message)
-            signal_ocr_completion(message)
-        except Exception:
-            pass
-        print("Usage: python screenshot_translator.py <image1> [<image2> ...]", file=sys.stderr)
-        sys.exit(2)
-
-    images = sys.argv[1:]
-    jp2en = load_glossary(JP2EN_GLOSSARY_PATH) if USE_TERMINOLOGY_OVERRIDES else []
-    en2en = load_glossary(EN2EN_GLOSSARY_PATH) if USE_TERMINOLOGY_OVERRIDES else []
-
+def run_translation(images, clients, started, *, worker=False):
+    """Run one complete request, including the legacy file handoff."""
+    provider = os.environ.get("PROVIDER", "openai").strip().lower()
+    model = (os.getenv("GEMINI_MODEL_NAME", "gemini-2.5-flash") if provider == "gemini"
+             else os.getenv("MODEL_NAME", "gpt-4o"))
+    request = ModelRequest("translation", provider, model, os.getenv("PROMPT_PROFILE", ""), images, started)
+    request.execution = "worker_first" if worker else "one_shot"
     failure = ""
     try:
-        result = translate_images(images, jp2en, en2en)
+        if not images:
+            raise ValueError("No source screenshot was supplied. Capture the game region again and retry.")
+        client, reused = clients.get(provider)
+        if worker and reused:
+            request.execution = "worker_warm"
+        jp_path, en_path, enabled = glossary_settings()
+        jp2en = load_glossary(jp_path) if enabled else []
+        en2en = load_glossary(en_path) if enabled else []
+        result = translate_images(images, jp2en, en2en, request, client)
         atomic_write_text(OCR_TXT, result)
     except Exception as exc:
-        provider_name = "Gemini" if PROVIDER == "gemini" else "OpenAI"
-        failure = friendly_provider_error(provider_name, exc)
+        request.finish(exc)
+        failure = friendly_provider_error("Gemini" if provider == "gemini" else "OpenAI", exc)
         atomic_write_text(OCR_TXT, failure)
         print(f"Translation process failed: {exc}", file=sys.stderr)
-        raise
     finally:
         signal_ocr_completion(failure)
+        request.finish()
+    return not failure
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    load_settings_env()
+    clients = ProviderClients()
+    try:
+        return 0 if run_translation(sys.argv[1:], clients, _STARTED) else 1
+    finally:
+        clients.close()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

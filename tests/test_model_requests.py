@@ -139,7 +139,7 @@ class ModelRequests(unittest.TestCase):
                      "call_translation_provider": Mock(side_effect=TimeoutError("fixture"))}
         exec(compile(ast.Module(body=[fn], type_ignores=[]), "fixture", "exec"), namespace)
         with self.assertRaises(TimeoutError):
-            namespace["translate_images"]([], [], [])
+            namespace["translate_images"]([], [], [], Mock(), Mock())
 
 
 if __name__ == "__main__":

@@ -111,7 +111,8 @@ $artPaths = foreach ($spec in @(@('box', 180, 300), @('logo', 400, 90))) {
 $dashboard = [regex]::Match($source, '(?ms)^CPBigBoxDashboardAlive\(\).*?(?=^CPApplyPresentationModeTransition\()').Value
 if (!$dashboard) { throw 'Dashboard source block was not found.' }
 $globals = [regex]::Matches($source, '(?m)^global CPBigBox[^\r\n]*') | ForEach-Object { $_.Value }
-$functions = @('CPQuickExplanationSettings', 'CPQuickExplanationDirectory',
+$functions = @('CPReasoningTasks', 'CPReasoningDefault', 'CPReasoningLabels', 'CPReasoningValues',
+    'CPReasoningValue', 'CPReasoningSet', 'CPDesktopPage', 'CPQuickExplanationSettings', 'CPQuickExplanationDirectory',
     'CPQuickExplanationPromptPath', 'CPQuickExplanationChanged', 'CPQuickExplanationRefreshModels',
     'CPQuickExplanationRefreshPrompts', 'StudyLibrarySafeName', 'CPPalette', 'CPSetWindowCloaked', 'StudyLibraryImageDimensions', 'CPExplanationFailureStatus', 'CPTranslationFailureStatus',
     'CPShowDialogFocusCues', 'CPControllerNavigationState', 'CPControllerResetNavigation',

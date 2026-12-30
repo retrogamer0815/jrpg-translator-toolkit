@@ -3,7 +3,7 @@
 #Warn All, StdOut
 ; @RUNTIME_GLOBALS@
 global fixtureCapturePaths := Map()
-global __TranslationPid := 0, ShotBuf := ["queued-before.png"], fixtureSent := [], fixtureCaptures := []
+global __TranslationRequestId := "", ShotBuf := ["queued-before.png"], fixtureSent := [], fixtureCaptures := []
 global fixtureCaptureFailure := false, fixtureCaptureThrow := false, fixtureTranslationThrow := false
 global fixtureTemporaryCapture := false, captureDir := A_ScriptDir "\captures"
 global ControlIni := A_ScriptDir "\fixture.ini"
@@ -197,10 +197,10 @@ try {
     CapPickCancel()
     AssertClean()
     Check(fixtureSent[1] = sentBefore && FixtureCaptureTarget() = targetBefore, "cancel does not translate or change settings")
-    __TranslationPid := ProcessExist()
+    __TranslationRequestId := "busy-job"
     StartPickTranslateRegion()
     Check(!__CapPickBusy && IniRead(ControlIni, "capture", "pickStatus") = "busy", "busy request never opens a selector")
-    __TranslationPid := 0
+    __TranslationRequestId := ""
     for failure in ["capture", "exception", "translation"] {
         fixtureCaptureFailure := failure = "capture"
         fixtureCaptureThrow := failure = "exception"
@@ -367,7 +367,7 @@ ShowCaptureFailure(*) {
 }
 showText(*) {
 }
-flushTranslate(files) {
+flushTranslate(files, *) {
     global fixtureSent, fixtureTranslationThrow, fixtureCapturePaths
     if fixtureTranslationThrow
         throw Error("Synthetic process launch failure")

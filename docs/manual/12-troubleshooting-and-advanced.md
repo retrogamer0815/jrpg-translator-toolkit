@@ -159,6 +159,8 @@ Advanced users can configure these options in `Settings\control.ini`, under its 
 pythonExe=.\python\python.exe
 directModelOutput=0
 debugMode=0
+performanceLogging=0
+persistentTranslationWorker=1
 ```
 
 This is a **small example**, not a replacement for the whole file. Edit existing keys in the existing section; do not discard the rest of your settings or create conflicting duplicate sections.
@@ -182,6 +184,25 @@ It can change formatting and the structured output expected by other features. D
 `debugMode=1` enables diagnostic logging. The control-panel log is normally under `%TEMP%\JRPG_Control\debug.log`; other components may produce their own diagnostics.
 
 Logs may contain text, paths, or other sensitive session details. Review and redact them before sharing. Enable diagnostics for a specific reproduction, then turn them off again. The default is **0 (off)**.
+
+### Translation speed
+
+By default, the Translator overlay keeps Python and the selected provider ready between screenshots. Preparing a provider does not send an image or start a paid translation. The first translation after startup or a provider change may take longer. You can still change models, prompts and profiles while playing.
+
+To compare speeds or troubleshoot an issue, set `persistentTranslationWorker=0` under `[cfg]` in `Settings\control.ini`. The next translation starts a separate Python process. Set it back to `1` to reuse the worker. Closing the Translator overlay also stops the worker. This setting applies to normal screenshots, **Translate selected area…** and buffered screenshots. Explanations, Anki and audio run separately.
+
+### Performance logging
+
+To compare models, set `performanceLogging=1` under the existing `[cfg]` section of `Settings\control.ini`. Leave `debugMode` off. Set `performanceLogging=0` or remove the line to stop logging. The change applies to the next request and is shared across Profiles.
+
+Open `Settings\Logs\performance_YYYY-MM-DD.csv` for the day you tested. Each translation, explanation, Anki example or review batch has its own row. To compare settings, translate the same dialogue several times with the same model and prompt. Compare **Fastest** with **Model default**. Each test sends a normal request to your provider.
+
+- `requested` is your choice. `sent` is the reasoning level used for the last attempt. A value of `default` means the provider chose the level.
+- `execution` identifies the first translation with a provider client (`worker_first`), subsequent translations with the same client (`worker_warm`) or a separate Python process (`one_shot`). For a fair comparison, try the same screenshot several times in each mode. If an older version created today's CSV, the new column will appear in the next daily file.
+- `api_ms` measures time spent waiting for provider calls, including any retries. `total_ms` measures processing in the Python helper plus any recorded capture time. Worker timings start when the overlay prepares the request, so they include any wait for the worker to finish starting. Separate processes start timing inside Python. Both exclude time spent choosing an area and drawing the overlay. Buffered images have no new capture time.
+- The other columns include the task, provider, model, prompt name, image dimensions and size, available token counts, retries and result. An empty token count means the provider did not report it.
+
+The CSV stays on this computer. It omits API keys, prompts, dialogue, model replies, screenshots and file paths. Logs can still contain custom prompt names. When a new daily log starts, the app removes performance logs at least 30 days old. You can delete the CSV files earlier.
 
 ### Safe editing procedure
 

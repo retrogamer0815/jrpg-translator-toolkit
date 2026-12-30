@@ -1925,10 +1925,10 @@ StartPickTranslateRegion(maxKB := "", showSavedRegion := true, *) {
 }
 
 StartPickTranslateRegionCore(maxKB, showSavedRegion) {
-    global __CapPickBusy, __TranslationPid
+    global __CapPickBusy, __TranslationRequestId
     if __CapPickBusy
         return false
-    if (__TranslationPid && ProcessExist(__TranslationPid)) {
+    if (__TranslationRequestId != "") {
         CapPickSignalCompletion("busy")
         showText("A translation is already in progress. Please wait, then select an area to translate.")
         return false
@@ -2373,6 +2373,7 @@ FinishWindowCandidate() {
 }
 
 FinishTemporaryRegionTranslation(x, y, w, h) {
+    captureStart := A_TickCount
     ; Remove every selector window, but keep the overlays and control panel
     ; hidden until the image is safely captured. Never write the capture target.
     captured := false, temporaryCapturePath := "", temporaryCaptureFailure := "capture_failed"
@@ -2391,7 +2392,7 @@ FinishTemporaryRegionTranslation(x, y, w, h) {
     }
     ; Explicit input bypasses the multi-capture queue and keeps normal source
     ; tracking for a subsequent quick/detailed explanation of this translation.
-    return flushTranslate([temporaryCapturePath])
+    return flushTranslate([temporaryCapturePath], A_TickCount - captureStart, "selected_area")
 }
 
 CaptureSelectedRegionToFile(x, y, w, h, &outPath, &failureReason) {
@@ -2580,6 +2581,7 @@ global __LastOcrRaw   := ""
 global __LastOcrDoneRaw := ""
 global __LastExplainRaw := ""
 global __LastExplainDoneRaw := ""
+global __TranslationWorker := 0
 global __TranslationPid := 0
 global __TranslationRequestId := ""
 global __TranslationStartedAt := 0
@@ -2776,6 +2778,8 @@ if (__EXPLAIN_MODE) {
     SetTimer(() => PollOcrFile(), 100)
     SetTimer(() => PollAudioSubtitle(), 100)
     SetTimer(CheckTranslationProcess, 250)
+    EnsureIniDefault(ControlIni, "cfg", "persistentTranslationWorker", 1)
+    SetTimer(PrewarmTranslationWorker, -1)
     PollOcrFile()
     PollAudioSubtitle()
 }
@@ -4028,16 +4032,168 @@ redefineRegion(*) {
         StartPickWindow()
 }
 
-flushTranslate(files := unset) {
+; A worker lives for the lifetime of the translator overlay. Its process
+; handle is independent of __TranslationPid, which only tracks an active job.
+TranslationWorkerEnabled() {
+    global ControlIni
+    return IniRead(ControlIni, "cfg", "persistentTranslationWorker", 1) = "1"
+}
+
+PrewarmTranslationWorker() {
+    global __TranslationWorker, __EXPLAIN_MODE, __TranslationRequestId, ControlIni, pythonExe, translatorPy
+    Critical("On")
+    if (__EXPLAIN_MODE || __TranslationRequestId != "" || IsObject(__TranslationWorker) || !TranslationWorkerEnabled())
+        return
+    provider := StrLower(Trim(IniRead(ControlIni, "cfg", "imgProvider", "openai")))
+    if OverlayApiKeyConfigured(provider)
+        try StartTranslationWorker(ResolvePath(pythonExe), ResolvePath(translatorPy), provider)
+}
+
+StartTranslationWorker(px, tp, provider) {
+    global __TranslationWorker, ControlIni
+    if IsObject(__TranslationWorker)
+        return
+    SplitPath(tp,, &scripts)
+    helper := scripts "\translation_worker.py"
+    if (!FileExist(helper) || !FileExist(tp) || !FileExist(px) || !RegExMatch(provider, "^(openai|gemini)$"))
+        throw Error("Translation worker unavailable")
+    EnvSet("SETTINGS_DIR", RegExReplace(ControlIni, "\\[^\\]+$"))
+    EnvSet("JRPG_MODEL_TIMEOUT_SECONDS", "75")
+
+    ; The child reads only from the inherited pipe. Keep the write end and
+    ; the job handle private, so even a forced overlay exit ends the worker.
+    is64 := A_PtrSize = 8
+    sa := Buffer(is64 ? 24 : 12, 0)
+    NumPut("UInt", sa.Size, sa)
+    NumPut("Int", 1, sa, is64 ? 16 : 8)
+    rd := wr := proc := childThread := job := sink := 0
+    try {
+        if !DllCall("CreatePipe", "Ptr*", &rd, "Ptr*", &wr, "Ptr", sa, "UInt", 65536)
+            throw OSError()
+        if !DllCall("SetHandleInformation", "Ptr", wr, "UInt", 1, "UInt", 0)
+            throw OSError()
+        sink := DllCall("CreateFileW", "Str", "NUL", "UInt", 0x40000000, "UInt", 3, "Ptr", sa,
+            "UInt", 3, "UInt", 0, "Ptr", 0, "Ptr")
+        if (sink = -1)
+            throw OSError()
+        job := DllCall("CreateJobObjectW", "Ptr", 0, "Ptr", 0, "Ptr")
+        limits := Buffer(is64 ? 144 : 112, 0)
+        NumPut("UInt", 0x2000, limits, 16) ; JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (!job || !DllCall("SetInformationJobObject", "Ptr", job, "Int", 9, "Ptr", limits, "UInt", limits.Size))
+            throw OSError()
+
+        si := Buffer(is64 ? 104 : 68, 0), pi := Buffer(is64 ? 24 : 16, 0)
+        NumPut("UInt", si.Size, si)
+        NumPut("UInt", 0x100, si, is64 ? 60 : 44) ; STARTF_USESTDHANDLES
+        NumPut("Ptr", rd, "Ptr", sink, "Ptr", sink, si, is64 ? 80 : 56)
+        cmd := Format('"{}" -B "{}" {}', px, helper, provider)
+        ; CREATE_NO_WINDOW | CREATE_SUSPENDED. Assign ownership before running any code.
+        if !DllCall("CreateProcessW", "Str", px, "Str", cmd, "Ptr", 0, "Ptr", 0, "Int", 1,
+            "UInt", 0x08000004, "Ptr", 0, "Str", A_ScriptDir, "Ptr", si, "Ptr", pi)
+            throw OSError()
+        proc := NumGet(pi, 0, "Ptr"), childThread := NumGet(pi, A_PtrSize, "Ptr")
+        if !DllCall("AssignProcessToJobObject", "Ptr", job, "Ptr", proc)
+            throw OSError()
+        if (DllCall("ResumeThread", "Ptr", childThread, "UInt") = 0xFFFFFFFF)
+            throw OSError()
+        __TranslationWorker := {pipe: wr, process: proc, job: job, pid: NumGet(pi, 2 * A_PtrSize, "UInt")}
+        wr := proc := job := 0
+    } finally {
+        if proc
+            DllCall("TerminateProcess", "Ptr", proc, "UInt", 1)
+        for handle in [rd, wr, sink, childThread, proc, job]
+            if (handle && handle != -1)
+                DllCall("CloseHandle", "Ptr", handle)
+    }
+}
+
+StopTranslationWorker(force := false) {
+    global __TranslationWorker
+    if !IsObject(__TranslationWorker)
+        return
+    worker := __TranslationWorker
+    __TranslationWorker := 0
+    DllCall("CloseHandle", "Ptr", worker.pipe)
+    if !force
+        DllCall("WaitForSingleObject", "Ptr", worker.process, "UInt", 200)
+    DllCall("CloseHandle", "Ptr", worker.job)
+    DllCall("WaitForSingleObject", "Ptr", worker.process, "UInt", 1000)
+    DllCall("CloseHandle", "Ptr", worker.process)
+}
+
+TranslationJsonString(value) {
+    value := StrReplace(value, '\', '\\')
+    value := StrReplace(value, '"', '\"')
+    value := StrReplace(StrReplace(value, Chr(13), '\r'), Chr(10), '\n')
+    return '"' StrReplace(value, Chr(9), '\t') '"'
+}
+
+TranslationWorkerPayload(files) {
+    ; Keep this list aligned with FIELDS in translation_worker.py. Never
+    ; serialize API keys or image contents into the dispatch message.
+    static fields := ["JRPG_REQUEST_ID", "JRPG_CAPTURE_MS", "JRPG_CAPTURE_SOURCE", "SETTINGS_DIR",
+        "PROVIDER", "MODEL_NAME", "GEMINI_MODEL_NAME", "JRPG_MODEL_TIMEOUT_SECONDS",
+        "PROMPT_PROFILE", "PROMPT_FILE", "POSTPROC_MODE", "SHOT_ITALICIZE_GUESSED",
+        "SHOT_GUESS_DELIM", "SHOT_COLOR_SPEAKER", "JP2EN_GLOSSARY_PATH",
+        "EN2EN_GLOSSARY_PATH", "USE_TERMINOLOGY_OVERRIDES"]
+    ; On Windows perf_counter() uses the same system-wide clock as QPC.
+    DllCall("QueryPerformanceFrequency", "Int64*", &freq := 0)
+    DllCall("QueryPerformanceCounter", "Int64*", &ticks := 0)
+    line := '{"started":' Format("{:.9f}", ticks / freq) ',"env":{'
+    for itemIndex, key in fields
+        line .= (itemIndex > 1 ? "," : "") '"' key '":' TranslationJsonString(EnvGet(key))
+    line .= '},"images":['
+    for itemIndex, captureFile in files
+        line .= (itemIndex > 1 ? "," : "") TranslationJsonString(captureFile)
+    return line "]}" Chr(10)
+}
+
+TryTranslationWorker(px, tp, provider, files, &pid) {
+    global __TranslationWorker
+    try {
+        if !TranslationWorkerEnabled() {
+            StopTranslationWorker()
+            return false
+        }
+        if (IsObject(__TranslationWorker) && DllCall("WaitForSingleObject",
+            "Ptr", __TranslationWorker.process, "UInt", 0) != 258)
+            StopTranslationWorker(true)
+        line := TranslationWorkerPayload(files)
+        size := StrPut(line, "UTF-8") - 1
+        ; One job at a time. Never block the UI writing more than the pipe
+        ; can hold. Very large capture lists use the original launch path.
+        if (size > 65536)
+            return false
+        data := Buffer(size + 1)
+        StrPut(line, data, "UTF-8")
+        StartTranslationWorker(px, tp, provider)
+        worker := __TranslationWorker
+    } catch {
+        return false
+    }
+    ; Only a complete, newline-terminated message can trigger a model call.
+    ; Never fall back after dispatch if the result is in doubt.
+    ok := DllCall("WriteFile", "Ptr", worker.pipe, "Ptr", data, "UInt", size, "UInt*", &sent := 0, "Ptr", 0)
+    if (!ok || sent != size) {
+        StopTranslationWorker(true)
+        if !sent
+            return false
+        throw Error("Translation worker disconnected during dispatch.")
+    }
+    pid := worker.pid
+    return true
+}
+
+flushTranslate(files := unset, captureMs := "", source := "buffer") {
     static launching := false
     if launching
         return false
     launching := true
-    try return FlushTranslateCore(files?)
+    try return FlushTranslateCore(files?, captureMs, source)
     finally launching := false
 }
 
-FlushTranslateCore(files := unset) {
+FlushTranslateCore(files := unset, captureMs := "", source := "buffer") {
     global __CapPickBusy
     if __CapPickBusy
         return false
@@ -4081,7 +4237,7 @@ FlushTranslateCore(files := unset) {
         return false
     }
 
-    if (__TranslationPid && ProcessExist(__TranslationPid)) {
+    if (__TranslationRequestId != "") {
         showText("A translation request is already in progress.`n`nPlease wait for it to finish before starting another one.")
         return false
     }
@@ -4137,14 +4293,19 @@ ExportGlossaryEnv()
     __TranslationStartedAt := A_TickCount
     __TranslationExitedAt := 0
     EnvSet("JRPG_REQUEST_ID", __TranslationRequestId)
+    EnvSet("JRPG_CAPTURE_MS", captureMs)
+    EnvSet("JRPG_CAPTURE_SOURCE", source)
+    EnvSet("SETTINGS_DIR", RegExReplace(ControlIni, "\\[^\\]+$"))
     cmd := Format('"{}" "{}"{}', px, tp, args)
-    try Run(cmd, A_ScriptDir, "Hide", &__TranslationPid)
-    catch as ex {
+    try {
+        if !TryTranslationWorker(px, tp, provider, fileList, &__TranslationPid)
+            Run(cmd, A_ScriptDir, "Hide", &__TranslationPid)
+    } catch as ex {
         requestId := __TranslationRequestId
         __TranslationPid := 0
         __TranslationRequestId := ""
         WriteTranslationTerminalResult(
-            "Translation could not start.`n`nThe bundled Python process could not be launched.`n`nDetails: " ex.Message,
+            "Translation could not start.`n`nCould not send this request to the translator.`n`nDetails: " ex.Message,
             requestId
         )
         return false
@@ -4168,6 +4329,7 @@ RemoveAcceptedCaptures(acceptedFiles) {
 
 oneshotTranslate(*) {
     global __CapPickBusy
+    captureStart := A_TickCount
     if __CapPickBusy
         return false
     global captureDir
@@ -4190,7 +4352,7 @@ oneshotTranslate(*) {
     ; silent mode: no notification needed, but keep a short toast for sanity
     ; ToolTip("Captured: " f), SetTimer(() => ToolTip(""), -600)
 
-    flushTranslate([f])
+    flushTranslate([f], A_TickCount - captureStart, "normal")
 }
 
 ;------------------------------------------------------------------------------
@@ -4451,7 +4613,7 @@ WriteTranslationTerminalResult(message, requestId) {
 }
 
 CheckTranslationProcess(*) {
-    global __TranslationPid, __TranslationRequestId, __TranslationStartedAt
+    global __TranslationWorker, __TranslationPid, __TranslationRequestId, __TranslationStartedAt
     global __TranslationExitedAt, __TranslationTimeoutMs, OcrDoneTxt
     if (__TranslationRequestId = "")
         return
@@ -4459,19 +4621,17 @@ CheckTranslationProcess(*) {
     doneRaw := ""
     try if FileExist(OcrDoneTxt)
         doneRaw := Trim(FileRead(OcrDoneTxt, "UTF-8"))
-    if (doneRaw = __TranslationRequestId) {
-        __TranslationPid := 0
-        __TranslationRequestId := ""
-        __TranslationStartedAt := 0
-        __TranslationExitedAt := 0
-        return
-    }
+    if (doneRaw = __TranslationRequestId)
+        return ; PollOcrFile releases the request after reading its matching text.
 
+    usingWorker := IsObject(__TranslationWorker) && __TranslationPid = __TranslationWorker.pid
     elapsed := A_TickCount - __TranslationStartedAt
     if (elapsed >= __TranslationTimeoutMs) {
         requestId := __TranslationRequestId
-        try if (__TranslationPid && ProcessExist(__TranslationPid))
-            ProcessClose(__TranslationPid)
+        if usingWorker
+            StopTranslationWorker(true)
+        else if (__TranslationPid && ProcessExist(__TranslationPid))
+            try ProcessClose(__TranslationPid)
         __TranslationPid := 0
         __TranslationRequestId := ""
         __TranslationStartedAt := 0
@@ -4483,10 +4643,14 @@ CheckTranslationProcess(*) {
         return
     }
 
-    if (__TranslationPid && !ProcessExist(__TranslationPid)) {
+    exited := usingWorker ? DllCall("WaitForSingleObject", "Ptr", __TranslationWorker.process, "UInt", 0) != 258
+        : (__TranslationPid && !ProcessExist(__TranslationPid))
+    if exited {
         if !__TranslationExitedAt
             __TranslationExitedAt := A_TickCount
         if ((A_TickCount - __TranslationExitedAt) >= 1500) {
+            if usingWorker
+                StopTranslationWorker(true)
             requestId := __TranslationRequestId
             __TranslationPid := 0
             __TranslationRequestId := ""
@@ -4660,6 +4824,7 @@ CtxClear(*) {
 OnExit(Cleanup)
 Cleanup(*) {
     global hBrushEdit, __CapPickBusy
+    StopTranslationWorker()
     if __CapPickBusy
         try CapPickEndSession("canceled")
     StopOutputCaretSuppression()

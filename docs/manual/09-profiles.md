@@ -36,6 +36,7 @@ If switching prompts you about unsaved changes, choose deliberately between savi
 | Stored in a game Profile | Kept as shared/global settings |
 | --- | --- |
 | Game Text and Explanation prompt selections | Provider/model selections for the AI functions |
+| Reasoning levels for translation, both explanation modes, examples, and candidate reviews | Performance logging |
 | Capture mode, region, and target window information | Audio input device and output language |
 | Guessed-subject and speaker-color toggles | Keyboard shortcuts |
 | Selected glossary names and terminology enable setting | Direct controller action assignments/master enable |
@@ -43,6 +44,8 @@ If switching prompts you about unsaved changes, choose deliberately between savi
 | Selected Study Library | Explanation-saving switches and capture-image-size limit |
 | D-pad navigation setting | Other application-wide preferences |
 | Associated Anki mapping/destination preferences when configured | Anki's actual decks, notes, templates, and database |
+
+Older Profiles leave any missing reasoning levels unchanged. Choose **Save current** to include your preferred levels in the Profile.
 
 This table summarizes the current testing build. Do not rely on a Profile to preserve an entire old machine configuration.
 

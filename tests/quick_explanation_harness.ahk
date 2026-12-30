@@ -8,6 +8,16 @@ TestQuickExplanationUI() {
     page["quickGenerate"].OnEvent("Click", QuickExplainNow, 0)
     page["quickGenerate"].OnEvent("Click", TestQuickClicked)
     CPDesktopNavigate(4)
+    for testTask in CPReasoningTasks() {
+        testPage := testTask = "translation" ? CPDesktop["shot"] : page
+        testControl := testPage["reason_" testTask]
+        DesktopAssert(CPDesktop["combos"].Has(testControl.Hwnd), "Themed reasoning selector " testTask)
+        DesktopAssert(testControl.Value = ArrayIndexOf(CPReasoningValues(), CPReasoningDefault(testTask)), "Default reasoning " testTask)
+        testControl.Choose(5)
+        CPReasoningChanged(testTask, testControl)
+        DesktopAssert(IniRead(iniPath, "reasoning", testTask) = "high", "Saved independent reasoning " testTask)
+        CPReasoningSet(testTask, CPReasoningDefault(testTask))
+    }
     settings := CPQuickExplanationSettings()
     DesktopAssert(settings["useDetailedModel"] = 1, "Quick defaults to detailed model")
     DesktopAssert(page["quickPrompt"].Text = "default_en", "Quick has a separate bundled prompt")

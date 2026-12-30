@@ -24,6 +24,7 @@ if SCRIPT_DIR not in sys.path:
 
 from dotenv import load_dotenv
 from model_job import model_timeout_seconds
+from model_options import ModelRequest
 
 from study_library_sections import (
     SECTION_SCHEMA,
@@ -51,7 +52,8 @@ os.makedirs(OVERLAY_DIR, exist_ok=True)
 QUICK_EXPLANATION = "--quick-explanation" in sys.argv[1:]
 MODEL_TIMEOUT_SECONDS = model_timeout_seconds("quick_explanation" if QUICK_EXPLANATION else "explanation")
 
-import time  # add near the other imports
+import time
+_STARTED = time.perf_counter()
 
 def atomic_write_text(path: str, text: str):
     tmp = path + ".tmp"
@@ -872,6 +874,9 @@ if source_glossary_prompt:
 if not QUICK_EXPLANATION:
     prompt += "\n\n" + KEY_GRAMMAR_METADATA_INSTRUCTION
 
+request = ModelRequest("quick_explanation" if QUICK_EXPLANATION else "explanation",
+                       PROVIDER, GEM_MODEL if PROVIDER == "gemini" else MODEL_NAME,
+                       os.getenv("EXPLAIN_PROMPT_PROFILE", ""), source_paths, _STARTED)
 try:
     text = ""
 
@@ -928,10 +933,10 @@ try:
         else:
             contents = prompt
 
-        resp = client.models.generate_content(
+        resp = request.send(client.models.generate_content, types=types,
             model=model_name,
             contents=contents,
-            config=types.GenerateContentConfig(
+            config=dict(
                 temperature=0.2,
                 safety_settings=gemini_safety_settings(types),
             ),
@@ -1026,13 +1031,14 @@ try:
             request_input = [{"role": "user", "content": input_content}]
         else:
             request_input = prompt
-        r = client.responses.create(model=MODEL_NAME, input=request_input)
+        r = request.send(client.responses.create, model=MODEL_NAME, input=request_input)
         text = (getattr(r, "output_text", "") or "").strip()
 
     else:
         raise RuntimeError(f"Unknown provider: {PROVIDER}")
 
 except Exception as e:
+    request.finish(e)
     error_text = str(e)
     update_overlay = env_flag("EXPLAIN_UPDATE_OVERLAY", True)
     provider_name = "Gemini" if PROVIDER == "gemini" else "OpenAI"
@@ -1063,6 +1069,7 @@ except Exception as e:
     print(f"(Python error) Explain call failed: {e}", file=sys.stderr)
     sys.exit(1)
 
+request.finish(None if text else ValueError("Empty explanation"))
 if not text:
     text = "(No explanation returned)"
 

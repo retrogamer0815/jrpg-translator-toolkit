@@ -285,7 +285,7 @@ try {
         TestAssert(CPBigBoxControls["pageNext"].Enabled = quickAI, "AI quick view exposes page-switching arrows")
         TestAssert(TestControlShown(CPBigBoxControls["pageNext"]) = quickAI, "AI quick view shows page arrows")
         TestAssert(CPBigBoxNavigationControls.Length = (CPBigBoxAIDomain() != "" || testTile[3] = "quickCapture"
-            || testTile[3] = "quickControls" ? (testTile[3] = "quickExplanation" ? 10 : quickAI ? 8 : testTile[3] = "quickCapture" ? 7 : 6) : testTile[3] = "quickOverlays" ? 8 : 3),
+            || testTile[3] = "quickControls" ? (testTile[3] = "quickExplanation" ? 12 : testTile[3] = "quickTranslation" ? 9 : quickAI ? 8 : testTile[3] = "quickCapture" ? 7 : 6) : testTile[3] = "quickOverlays" ? 8 : 3),
             "Quick view focus includes only shown page arrows")
         TestAssert(InStr(CPBigBoxControls["pageHint"].Text, "Home ›"), "Quick view shows Home breadcrumb")
         for testQuickDirection in [1, -1] {
@@ -523,6 +523,26 @@ TestAISelectors() {
             "Cancel restores originating setting focus")
         TestAssert(ddlIMG_GM.Text = "gemini-test" && IniRead(iniPath, "cfg", "geminiImgModel") = "gemini-test",
             "Browsing and cancelling never saves a selection")
+    }
+
+    for testReasonspec in [["quickTranslation", "translation"], ["screenshot", "translation"],
+        ["quickExplanation", "quick_explanation"], ["explanation", "explanation"],
+        ["explanation", "example"], ["explanation", "evaluation"]] {
+        CPBigBoxSetPage(testReasonspec[1], false)
+        testReasontask := testReasonspec[2], testReasonkey := "reason_" testReasontask
+        TestAssert(TestControlShown(CPBigBoxControls[testReasonkey]), "Visible reasoning selector for " testReasontask)
+        CPBigBoxDashboardSetFocus(CPBigBoxDashboardControlIndex(CPBigBoxControls[testReasonkey]))
+        testReasonbefore := FileRead(iniPath)
+        CPBigBoxOpenReasoning(testReasontask)
+        TestAssert(CPBigBoxAIListActive(), "Reasoning selector opens a list")
+        CPBigBoxDashboardMoveFocus("Down")
+        CPBigBoxBack()
+        TestAssert(FileRead(iniPath) = testReasonbefore, "Cancel leaves reasoning unchanged")
+        TestAssert(CPBigBoxNavigationControls[CPBigBoxFocusIndex].Hwnd = CPBigBoxControls[testReasonkey].Hwnd, "Return to reasoning tile")
+        CPBigBoxOpenReasoning(testReasontask)
+        CPBigBoxCommitAIChoiceIndex(5)
+        TestAssert(CPReasoningValue(testReasontask) = "high" && InStr(CPBigBoxControls[testReasonkey].Text, "High"), "Apply reasoning to " testReasontask)
+        IniDelete(iniPath, "reasoning", testReasontask)
     }
 
     for testPage in ["quickTranslation", "screenshot", "quickExplanation", "explanation", "quickAudio", "audio"] {
@@ -780,7 +800,7 @@ TestExplanationPreferences() {
     IniWrite("keep", iniPath, "test_unrelated", "sentinel")
     testPrefConfigBefore := FileRead(iniPath)
     CPBigBoxSetPage("explanation")
-    TestAssert(CPBigBoxNavigationControls.Length = 17, "Full Explanation page includes Detailed and Quick settings/actions plus navigation")
+    TestAssert(CPBigBoxNavigationControls.Length = 21, "Full Explanation page includes Detailed and Quick settings/actions plus navigation")
     TestAssert(FileRead(iniPath) = testPrefConfigBefore, "Opening settings page does not change configuration")
     for testOption in CPBigBoxExplanationOptions() {
         testPref := CPExplanationPreference(testOption)
@@ -924,7 +944,7 @@ TestScreenshotPreferences() {
     testLibrarySaving := IniRead(iniPath, "cfg", "saveStudyLibrary")
     testExternalBefore := TestExternalCalls
     CPBigBoxSetPage("screenshot", false)
-    TestAssert(CPBigBoxNavigationControls.Length = 15, "Screenshot page has ten settings/actions plus navigation")
+    TestAssert(CPBigBoxNavigationControls.Length = 16, "Screenshot page has eleven settings/actions plus navigation")
     TestAssert(CPBigBoxNavigationRows.Length = 5, "Screenshot page uses three semantic setting rows")
     TestAssert(FileRead(iniPath) = testOriginalIni, "Opening Screenshot page does not change settings")
     for groupIndex, group in CPBigBoxSettingsGroups("screenshot") {
